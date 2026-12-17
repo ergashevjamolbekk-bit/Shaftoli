@@ -80,6 +80,8 @@ fun ControlCenterScreen(
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val wakeRunning by SadoWakeService.isRunning.collectAsStateWithLifecycle()
     val accConnected by SadoAccessibilityService.isConnected.collectAsStateWithLifecycle()
+    val accEnabledInSettings by SadoAccessibilityService.isEnabledInSettings.collectAsStateWithLifecycle()
+    val isDefaultAssistant by SadoAccessibilityService.isDefaultAssistant.collectAsStateWithLifecycle()
 
     var wakeWordInput by remember(prefs.wakeWord) { mutableStateOf(prefs.wakeWord) }
     var volumePercent by remember {
@@ -277,11 +279,14 @@ fun ControlCenterScreen(
 
                     OutlinedButton(
                         onClick = {
-                            context.startActivity(
-                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                }
-                            )
+                            if (accEnabledInSettings && !accConnected) {
+                                Toast.makeText(
+                                    context,
+                                    "Yangilanishdan keyin Maxsus imkoniyatlarda Sado AI ni 1 marta o'chirib, qayta yoqing",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            SadoAccessibilityService.openAccessibilitySettingsForSado(context)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -296,8 +301,19 @@ fun ControlCenterScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            if (accConnected) "Reels & Ekran xizmati: Faol ✓"
-                            else "Reels o'tkazish va Ekran xizmatini yoqish"
+                            when {
+                                accConnected -> "Reels & Ekran xizmati: Faol ✓"
+                                accEnabledInSettings -> "Reels & Ekran: Qayta ulash kerak ↻"
+                                else -> "Reels o'tkazish va Ekran xizmatini yoqish"
+                            }
+                        )
+                    }
+
+                    if (accEnabledInSettings && !accConnected) {
+                        Text(
+                            text = "Maxsus imkoniyatlarda ruxsat yoqilgan, lekin APK yangilangani uchun Android tizimi xizmatni hali qayta bog'lamadi. Yuqoridagi tugma orqali Sado AI ni bir marta o'chirib, qayta yoqing.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
                         )
                     }
 
@@ -320,7 +336,10 @@ fun ControlCenterScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Standart Yordamchi (Gemini kabi chaqirish)")
+                        Text(
+                            if (isDefaultAssistant) "Standart Yordamchi: Tanlangan ✓"
+                            else "Standart Yordamchi (Gemini kabi chaqirish)"
+                        )
                     }
 
                     OutlinedButton(

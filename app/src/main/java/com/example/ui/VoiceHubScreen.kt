@@ -1,10 +1,8 @@
 package com.example.ui
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -103,6 +101,7 @@ fun VoiceHubScreen(
     val speechError by viewModel.voiceEngine.speechError.collectAsStateWithLifecycle()
     val wakeRunning by SadoWakeService.isRunning.collectAsStateWithLifecycle()
     val accConnected by SadoAccessibilityService.isConnected.collectAsStateWithLifecycle()
+    val accEnabledInSettings by SadoAccessibilityService.isEnabledInSettings.collectAsStateWithLifecycle()
     val logsState by viewModel.commandLogsState.collectAsStateWithLifecycle()
 
     var typedCommand by remember { mutableStateOf("") }
@@ -184,15 +183,22 @@ fun VoiceHubScreen(
                     }
                 )
                 StatusPill(
-                    text = if (accConnected) "Reels & Ekran faol" else "Accessibility o'chiq",
+                    text = when {
+                        accConnected -> "Reels & Ekran faol"
+                        accEnabledInSettings -> "Qayta ulash kerak"
+                        else -> "Accessibility o'chiq"
+                    },
                     active = accConnected,
                     icon = Icons.Rounded.AccessibilityNew,
                     onClick = {
-                        context.startActivity(
-                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            }
-                        )
+                        if (accEnabledInSettings && !accConnected) {
+                            Toast.makeText(
+                                context,
+                                "Yangilanishdan keyin Sado AI ni Maxsus imkoniyatlarda 1 marta o'chirib, qayta yoqing",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                        SadoAccessibilityService.openAccessibilitySettingsForSado(context)
                     }
                 )
                 StatusPill(
@@ -356,15 +362,24 @@ fun VoiceHubScreen(
                         if (voiceState.requiresAccessibility) {
                             Button(
                                 onClick = {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                        }
-                                    )
+                                    if (accEnabledInSettings && !accConnected) {
+                                        Toast.makeText(
+                                            context,
+                                            "Maxsus imkoniyatlarda Sado AI ni 1 marta o'chirib, qayta yoqing",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                    SadoAccessibilityService.openAccessibilitySettingsForSado(context)
                                 },
                                 modifier = Modifier.testTag("enable_accessibility_from_voice")
                             ) {
-                                Text("Boshqaruv (Accessibility) xizmatini yoqish")
+                                Text(
+                                    if (accEnabledInSettings && !accConnected) {
+                                        "Maxsus imkoniyatlarda qayta yoqish"
+                                    } else {
+                                        "Boshqaruv (Accessibility) xizmatini yoqish"
+                                    }
+                                )
                             }
                         }
                     }

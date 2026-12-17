@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -54,7 +55,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -68,6 +72,7 @@ import com.example.core.SettingsDataStore
 import com.example.core.configureAppCheck
 import com.example.data.SadoFirestoreRepository
 import com.example.system.DeviceCommandExecutor
+import com.example.system.SadoAccessibilityService
 import com.example.system.SadoAgentBus
 import com.example.system.SadoVoiceEngine
 import com.example.system.SadoWakeService
@@ -233,6 +238,7 @@ private fun SadoMainShell(
     onConsumeWakeCommand: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: "voice"
@@ -243,6 +249,17 @@ private fun SadoMainShell(
     val rmsLevel by viewModel.voiceEngine.rmsLevel.collectAsStateWithLifecycle()
 
     val revealScale = remember { Animatable(1f) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        SadoAccessibilityService.refreshSystemStates(context)
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                SadoAccessibilityService.refreshSystemStates(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(geminiRevealEventId) {
         if (geminiRevealEventId > 0L) {

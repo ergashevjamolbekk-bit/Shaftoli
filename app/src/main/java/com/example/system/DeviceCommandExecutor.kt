@@ -190,7 +190,11 @@ class DeviceCommandExecutor(private val context: Context) {
         val service = SadoAccessibilityService.instance
             ?: return ExecutionOutcome(
                 executed = false,
-                statusMessage = "Bu amal uchun Sado Boshqaruv (Accessibility) xizmatini yoqish kerak.",
+                statusMessage = if (SadoAccessibilityService.isEnabledInSystemSettings(context)) {
+                    "Maxsus imkoniyatlarda Sado AI yoqilgan, lekin APK yangilangani uchun tizim xizmatni qayta ulamadi. Sozlamadan Sado AI ni bir marta o'chirib, qayta yoqing."
+                } else {
+                    "Bu amal uchun Sado Boshqaruv (Accessibility) xizmatini yoqish kerak."
+                },
                 requiresAccessibility = true
             )
         val ok = block(service)

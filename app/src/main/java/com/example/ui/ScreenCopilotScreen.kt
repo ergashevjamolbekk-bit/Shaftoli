@@ -9,7 +9,6 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -71,6 +70,7 @@ fun ScreenCopilotScreen(
     val context = LocalContext.current
     val copilotState by viewModel.copilotState.collectAsStateWithLifecycle()
     val accConnected by SadoAccessibilityService.isConnected.collectAsStateWithLifecycle()
+    val accEnabledInSettings by SadoAccessibilityService.isEnabledInSettings.collectAsStateWithLifecycle()
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -127,14 +127,14 @@ fun ScreenCopilotScreen(
                         if (!accConnected) {
                             Toast.makeText(
                                 context,
-                                "Avval Sado Boshqaruv (Accessibility) xizmatini yoqing",
-                                Toast.LENGTH_SHORT
+                                if (accEnabledInSettings) {
+                                    "Yangilanishdan keyin Maxsus imkoniyatlarda Sado AI ni 1 marta o'chirib, qayta yoqing"
+                                } else {
+                                    "Avval Sado Boshqaruv (Accessibility) xizmatini yoqing"
+                                },
+                                Toast.LENGTH_LONG
                             ).show()
-                            context.startActivity(
-                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                }
-                            )
+                            SadoAccessibilityService.openAccessibilitySettingsForSado(context)
                         } else {
                             val ok = viewModel.captureLiveScreenTextForCopilot()
                             if (!ok) {

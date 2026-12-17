@@ -34,6 +34,9 @@ object SadoAgentBus {
     private val _wakeCommandRequest = MutableStateFlow<Pair<Long, Boolean>?>(null)
     val wakeCommandRequest: StateFlow<Pair<Long, Boolean>?> = _wakeCommandRequest.asStateFlow()
 
+    private val _wakeWord = MutableStateFlow("sado")
+    val wakeWord: StateFlow<String> = _wakeWord.asStateFlow()
+
     fun setOrbMode(mode: AgentOrbMode) {
         _orbMode.value = mode
     }
@@ -48,6 +51,13 @@ object SadoAgentBus {
 
     fun setFloatingOrbEnabled(enabled: Boolean) {
         _floatingOrbEnabled.value = enabled
+    }
+
+    fun setWakeWord(word: String) {
+        val cleaned = word.trim().lowercase()
+        if (cleaned.isNotBlank()) {
+            _wakeWord.value = cleaned
+        }
     }
 
     fun setAppMicBusy(busy: Boolean) {

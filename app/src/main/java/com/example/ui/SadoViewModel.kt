@@ -135,6 +135,7 @@ class SadoViewModel(
         viewModelScope.launch {
             settingsDataStore.preferencesFlow.collect { prefs ->
                 SadoAgentBus.setFloatingOrbEnabled(prefs.floatingOrbEnabled)
+                SadoAgentBus.setWakeWord(prefs.wakeWord)
             }
         }
     }

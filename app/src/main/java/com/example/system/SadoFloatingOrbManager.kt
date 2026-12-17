@@ -93,8 +93,8 @@ class SadoFloatingOrbManager(private val context: Context) {
                 orbSizePx,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
@@ -173,10 +173,15 @@ class SadoFloatingOrbManager(private val context: Context) {
         val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (hasMic) {
-            if (!SadoWakeService.isRunning.value) {
-                SadoWakeService.start(context, "sado")
+            try {
+                if (!SadoWakeService.isRunning.value) {
+                    SadoWakeService.start(context, SadoAgentBus.wakeWord.value)
+                }
+                SadoAgentBus.requestServiceActiveListen(fromOverlayTap = true)
+            } catch (e: Exception) {
+                Log.w(TAG, "Falling back to MainActivity voice capture from orb", e)
+                openMainAppWithGeminiReveal(startListening = true)
             }
-            SadoAgentBus.requestServiceActiveListen(fromOverlayTap = true)
         } else {
             openMainAppWithGeminiReveal(startListening = true)
         }
@@ -331,8 +336,16 @@ private class SadoFloatingOrbView(context: Context) : View(context) {
         }
     }
 
-    init {
-        animator.start()
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!animator.isStarted) {
+            animator.start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        animator.cancel()
+        super.onDetachedFromWindow()
     }
 
     fun setOrbMode(mode: AgentOrbMode) {
