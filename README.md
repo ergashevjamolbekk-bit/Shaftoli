@@ -33,7 +33,12 @@ FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 
 > **Eslatma (GitHub Actions orqali APK yig'ishda Google bilan kirish ishlashi uchun):**
 > AI Studio GitHub'ga yuklaganda `app/google-services.json` va `app/src/main/res/values/firebase_applet_config.xml` fayllari qo'shilmay qolishi mumkin (bunday holda CI placeholder konfiguratsiya bilan yig'adi va Google Sign-In ishlamaydi).
-> GitHub'dan olingan APK'da Google Sign-In, Firestore va Gemini AI to'liq ishlashi uchun GitHub repozitoriyngizda **Settings → Secrets and variables → Actions** bo'limiga quyidagi 2 ta secret qo'shing (AI Studio'dagi ZIP eksport yoki fayl ko'ruvchidan nusxalab):
+> GitHub'dan olingan APK'da Google Sign-In, Firestore va Gemini AI to'liq ishlashi uchun GitHub repozitoriyngizda **Settings → Secrets and variables → Actions** bo'limiga quyidagi secretlarni qo'shing:
 > 1. `GOOGLE_SERVICES_JSON` — `app/google-services.json` faylining to'liq matni
 > 2. `FIREBASE_APPLET_CONFIG_XML` — `app/src/main/res/values/firebase_applet_config.xml` faylining to'liq matni
-> *(Ixtiyoriy)* Agar `debug.keystore.base64` fayli repoda bo'lmasa, `DEBUG_KEYSTORE_BASE64` secretini ham qo'shing.
+> 3. `DEBUG_KEYSTORE_BASE64` — agar GitHub repozitoriyning asosiy papkasida `debug.keystore.base64` fayli ko'rinmasa, ushbu fayl matnini ham secret qilib qo'shing (aks holda APK boshqa SHA-1 kaliti bilan imzolanadi)
+>
+> ### Agar telefonda «Account abnormality» chiqsa:
+> - **OAuth Consent Screen (Google Cloud Console):** `APIs & Services → OAuth consent screen` bo'limida loyiha (`gen-lang-client-0234653597`) holati **Testing** bo'lsa, **Test users** ro'yxatiga kirayotgan Gmail manzilingizni qo'shing yoki ilovani **In production** holatiga o'tkazing.
+> - **SHA-1 / SHA-256 tekshiruvi (Firebase Console):** `Project Settings → Your apps` bo'limida `com.aistudio.sadoai.vxkpmq` uchun `SHA-1` (`79:42:15:CE:03:C7:58:5D:13:A7:93:14:8C:7E:56:15:FB:24:FC:E0`) ro'yxatda borligini va GitHub Actions logidagi `Restore debug keystore` bosqichida xuddi shu `SHA1` chiqqanini tekshiring.
+> - **Telefonda qayta sinash:** Eski APK'ni o'chirib yangi APK'ni o'rnating, so'ngra agar kerak bo'lsa `Sozlamalar → Ilovalar → Google Play Services → Keshni tozalash` qiling (VPN/Private DNS o'chirilgan bo'lsin).

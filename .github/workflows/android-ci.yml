@@ -116,6 +116,12 @@ jobs:
             fi
           fi
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
+          ACTUAL_SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | awk -F': ' '/SHA1:/{gsub(/:/,"",$2); print tolower($2); exit}')
+          if [ -f app/google-services.json ] && ! grep -qi "ci-placeholder-project" app/google-services.json; then
+            if [ -n "$ACTUAL_SHA1" ] && ! grep -qi "$ACTUAL_SHA1" app/google-services.json; then
+              echo "::warning::APK SHA-1 ($ACTUAL_SHA1) app/google-services.json dagi certificate_hash bilan mos kelmadi! Google Sign-In 'Account abnormality' yoki bekor qilish xatosi berishi mumkin — DEBUG_KEYSTORE_BASE64 secretini qo'shing yoki Firebase Console ga ushbu SHA-1 ni qo'shing."
+            fi
+          fi
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
