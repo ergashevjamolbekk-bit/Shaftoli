@@ -41,10 +41,12 @@ jobs:
       - name: Ensure CI Firebase config
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          FIREBASE_APPLET_CONFIG_XML: ${{ secrets.FIREBASE_APPLET_CONFIG_XML }}
         run: |
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           elif [ ! -f app/google-services.json ]; then
+            echo "::warning::GOOGLE_SERVICES_JSON secret topilmadi. Placeholder config yozildi; Google Sign-In ishlashi uchun GitHub Secrets ga GOOGLE_SERVICES_JSON va FIREBASE_APPLET_CONFIG_XML qo'shing."
             cat > app/google-services.json <<'EOF'
           {
             "project_info": {
@@ -88,7 +90,9 @@ jobs:
           EOF
           fi
 
-          if [ ! -f app/src/main/res/values/firebase_applet_config.xml ]; then
+          if [ -n "$FIREBASE_APPLET_CONFIG_XML" ]; then
+            printf '%s' "$FIREBASE_APPLET_CONFIG_XML" > app/src/main/res/values/firebase_applet_config.xml
+          elif [ ! -f app/src/main/res/values/firebase_applet_config.xml ]; then
             cat > app/src/main/res/values/firebase_applet_config.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -98,14 +102,20 @@ jobs:
           fi
 
       - name: Restore debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
+            if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+            elif [ -f debug.keystore.base64 ]; then
               base64 -d debug.keystore.base64 > debug.keystore
             else
+              echo "::warning::debug.keystore.base64 topilmadi, yangi keystore yaratildi (SHA-1 mos kelmasligi mumkin)."
               keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4

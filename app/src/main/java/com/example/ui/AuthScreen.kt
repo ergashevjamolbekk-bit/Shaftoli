@@ -59,12 +59,18 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -80,6 +86,23 @@ private tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private fun isPlaceholderFirebaseConfig(context: Context): Boolean {
+    val clientId = try {
+        context.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        ""
+    }
+    val dbId = try {
+        context.getString(R.string.firestore_database_id)
+    } catch (_: Exception) {
+        ""
+    }
+    return clientId.isBlank() ||
+        clientId.contains("placeholder", ignoreCase = true) ||
+        clientId.startsWith("100000000000-") ||
+        dbId == "ci-placeholder-db"
+}
+
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager,
@@ -89,6 +112,10 @@ fun attemptAutoSignIn(
 ) {
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
+        return
+    }
+    if (isPlaceholderFirebaseConfig(context)) {
+        onUnauthenticated()
         return
     }
     val activity = context.findActivity() ?: run {
@@ -134,7 +161,7 @@ fun onGoogleSignInClicked(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: (String?) -> Unit = {}
 ) {
     val activity = context.findActivity() ?: run {
         onAuthError("Activity konteksti topilmadi")
@@ -143,29 +170,77 @@ fun onGoogleSignInClicked(
     val clientId = try {
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
-        onAuthError("Google Sign-In sozlamasi topilmadi")
+        onAuthError("Google Sign-In sozlamasi (default_web_client_id) topilmadi.")
         return
     }
+    if (isPlaceholderFirebaseConfig(context)) {
+        onAuthError(
+            "Bu APK GitHub CI vaqtinchalik (placeholder) Firebase sozlamasi bilan yig'ilgan. " +
+                "Google bilan kirish ishlashi uchun GitHub repository Secrets bo'limiga " +
+                "GOOGLE_SERVICES_JSON va FIREBASE_APPLET_CONFIG_XML qo'shib APK ni qayta yig'ing."
+        )
+        return
+    }
+
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
+    val primaryRequest = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
         .build()
 
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
+            val cred = try {
+                credentialManager.getCredential(activity, primaryRequest).credential
+            } catch (_: NoCredentialException) {
+                // Fallback single-option request for devices/Play Services where GetSignInWithGoogleOption yields NoCredentialException
+                val fallbackOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(clientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
+                val fallbackRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(fallbackOption)
+                    .build()
+                credentialManager.getCredential(activity, fallbackRequest).credential
+            }
+
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("Kutilmagan hisob turi")
+                onAuthError("Kutilmagan hisob turi: ${cred.type}")
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            onAuthCancelled(
+                "Kirish oynasi yopildi yoki Google Play xizmati tomonidan rad etildi. " +
+                    "Qurilmada Google hisob ulanganligini tekshirib, qayta urinib ko'ring."
+            )
         } catch (e: CancellationException) {
             throw e
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "No Google credentials found on device: ${e.message}", e)
+            onAuthError(
+                "Qurilmada faol Google hisobi topilmadi. Telefon sozlamalaridan Google hisob qo'shib qayta urinib ko'ring."
+            )
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.e("Auth", "Credential provider configuration error: ${e.message}", e)
+            onAuthError(
+                "Google Play Services Credential Manager topilmadi yoki eskirgan. Google Play xizmatlarini yangilang."
+            )
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.e("Auth", "Credential Manager unsupported: ${e.message}", e)
+            onAuthError("Ushbu qurilma Google Credential Manager xizmatini qo'llab-quvvatlamaydi.")
+        } catch (e: GetCredentialInterruptedException) {
+            Log.w("Auth", "Credential flow interrupted: ${e.message}", e)
+            onAuthError("Kirish jarayoni uzilib qoldi. Qayta urinib ko'ring.")
+        } catch (e: GetCredentialException) {
+            Log.e("Auth", "Google Credential error (${e.type}): ${e.errorMessage}", e)
+            onAuthError("Google kirish xatosi (${e.type}): ${e.errorMessage ?: e.localizedMessage ?: "Noma'lum xato"}")
+        } catch (e: FirebaseAuthException) {
+            Log.e("Auth", "Firebase Auth error (${e.errorCode}): ${e.message}", e)
+            onAuthError("Firebase kirish xatosi (${e.errorCode}): ${e.localizedMessage ?: "Rad etildi"}")
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Kirishda xatolik yuz berdi")
@@ -197,9 +272,19 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val hasPlaceholderConfig = remember(context) { isPlaceholderFirebaseConfig(context) }
     var isCheckingSession by remember { mutableStateOf(true) }
     var isSigningIn by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember {
+        mutableStateOf<String?>(
+            if (hasPlaceholderConfig) {
+                "Diqqat: Bu APK vaqtinchalik CI Firebase sozlamasi bilan yig'ilgan. " +
+                    "Google Sign-In ishlashi uchun GitHub Secrets bo'limiga GOOGLE_SERVICES_JSON va FIREBASE_APPLET_CONFIG_XML qo'shing."
+            } else {
+                null
+            }
+        )
+    }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -368,8 +453,9 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                                 errorMessage = msg
                             },
                             scope = scope,
-                            onAuthCancelled = {
+                            onAuthCancelled = { msg ->
                                 isSigningIn = false
+                                errorMessage = msg
                             }
                         )
                     },

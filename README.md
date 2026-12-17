@@ -31,4 +31,9 @@
 FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 ```
 
-> **Eslatma:** GitHub'ga yuklashdan oldin `app/google-services.json` faylingiz o'z Firebase loyihangizga ulanganiga va `firestore.rules` qoidalari deploy qilinganiga ishonch hosil qiling.
+> **Eslatma (GitHub Actions orqali APK yig'ishda Google bilan kirish ishlashi uchun):**
+> AI Studio GitHub'ga yuklaganda `app/google-services.json` va `app/src/main/res/values/firebase_applet_config.xml` fayllari qo'shilmay qolishi mumkin (bunday holda CI placeholder konfiguratsiya bilan yig'adi va Google Sign-In ishlamaydi).
+> GitHub'dan olingan APK'da Google Sign-In, Firestore va Gemini AI to'liq ishlashi uchun GitHub repozitoriyngizda **Settings → Secrets and variables → Actions** bo'limiga quyidagi 2 ta secret qo'shing (AI Studio'dagi ZIP eksport yoki fayl ko'ruvchidan nusxalab):
+> 1. `GOOGLE_SERVICES_JSON` — `app/google-services.json` faylining to'liq matni
+> 2. `FIREBASE_APPLET_CONFIG_XML` — `app/src/main/res/values/firebase_applet_config.xml` faylining to'liq matni
+> *(Ixtiyoriy)* Agar `debug.keystore.base64` fayli repoda bo'lmasa, `DEBUG_KEYSTORE_BASE64` secretini ham qo'shing.
