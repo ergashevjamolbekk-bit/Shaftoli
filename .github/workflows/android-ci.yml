@@ -19,13 +19,24 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Accept Android SDK licenses
+      - name: Configure Android SDK licenses and permissions
         run: |
           SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER=$(command -v sdkmanager || find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)
-          if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          sudo mkdir -p "$SDK_DIR/licenses"
+          sudo tee "$SDK_DIR/licenses/android-sdk-license" >/dev/null <<'EOF'
+          24333f8a63b6825ea9c5514f83c2829b004d1fee
+          8933bad161af4178b1185d1a37fbf41ea5269c55
+          d56f5187479451eabf01fb78af6dfcb131a6481e
+          EOF
+          sudo tee "$SDK_DIR/licenses/android-sdk-preview-license" >/dev/null <<'EOF'
+          84831b9409646a918e30573bab4c9c91346d8abd
+          EOF
+          sudo tee "$SDK_DIR/licenses/android-sdk-arm-dbt-license" >/dev/null <<'EOF'
+          859f317696f67ef3d7f30a50a5560e7834b43903
+          EOF
+          sudo chmod -R a+rwX "$SDK_DIR/licenses" "$SDK_DIR/platforms" "$SDK_DIR/build-tools" 2>/dev/null || sudo chmod -R a+rwX "$SDK_DIR"
 
       - name: Restore debug keystore
         run: |
@@ -36,6 +47,7 @@ jobs:
               keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+          ls -la debug.keystore
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -44,7 +56,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-configuration-cache --stacktrace
+        run: ./gradlew :app:assembleDebug --no-configuration-cache --console=plain
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
