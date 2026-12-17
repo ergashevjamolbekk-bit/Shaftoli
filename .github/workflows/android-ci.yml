@@ -38,6 +38,65 @@ jobs:
           EOF
           sudo chmod -R a+rwX "$SDK_DIR/licenses" "$SDK_DIR/platforms" "$SDK_DIR/build-tools" 2>/dev/null || sudo chmod -R a+rwX "$SDK_DIR"
 
+      - name: Ensure CI Firebase config
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [ ! -f app/google-services.json ]; then
+            cat > app/google-services.json <<'EOF'
+          {
+            "project_info": {
+              "project_number": "100000000000",
+              "project_id": "ci-placeholder-project",
+              "storage_bucket": "ci-placeholder-project.firebasestorage.app"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:100000000000:android:0000000000000000000000",
+                  "android_client_info": {
+                    "package_name": "com.aistudio.sadoai.vxkpmq"
+                  }
+                },
+                "oauth_client": [
+                  {
+                    "client_id": "100000000000-placeholder.apps.googleusercontent.com",
+                    "client_type": 3
+                  }
+                ],
+                "api_key": [
+                  {
+                    "current_key": "placeholder-ci-key"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": [
+                      {
+                        "client_id": "100000000000-placeholder.apps.googleusercontent.com",
+                        "client_type": 3
+                      }
+                    ]
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF
+          fi
+
+          if [ ! -f app/src/main/res/values/firebase_applet_config.xml ]; then
+            cat > app/src/main/res/values/firebase_applet_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="firestore_database_id" translatable="false">ci-placeholder-db</string>
+          </resources>
+          EOF
+          fi
+
       - name: Restore debug keystore
         run: |
           if [ ! -f debug.keystore ]; then
@@ -47,7 +106,6 @@ jobs:
               keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
-          ls -la debug.keystore
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -56,7 +114,13 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-configuration-cache --console=plain
+        run: |
+          set -o pipefail
+          if ! ./gradlew :app:assembleDebug --no-configuration-cache --console=plain -Dorg.gradle.workers.max=2 2>&1 | tee /tmp/gradle.log; then
+            echo "=== KOTLIN / GRADLE ERROR SUMMARY ==="
+            grep -n -A 4 -E "^e: |FAILURE:|What went wrong:|Unresolved reference" /tmp/gradle.log | tail -n 50 || true
+            exit 1
+          fi
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
