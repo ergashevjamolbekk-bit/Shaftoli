@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AirplanemodeActive
 import androidx.compose.material.icons.rounded.Assistant
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Contacts
@@ -212,6 +213,47 @@ fun ControlCenterScreen(
                         ) {
                             Text("Saqlash")
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                            Column {
+                                Text(
+                                    text = "Suzuvchi AI agent shari",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = if (accConnected) {
+                                        "Ovozga qarab tebranuvchi dumaloq shar boshqa ilovalar ustida ko'rinadi"
+                                    } else {
+                                        "Ko'rinishi uchun pastdagi Reels & Ekran xizmatini yoqing"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Switch(
+                            checked = prefs.floatingOrbEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.setFloatingOrbEnabled(enabled)
+                            },
+                            modifier = Modifier.testTag("floating_orb_switch")
+                        )
                     }
                 }
             }

@@ -1,11 +1,16 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -14,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
+import androidx.core.content.ContextCompat
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -39,10 +45,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -59,9 +68,12 @@ import com.example.core.SettingsDataStore
 import com.example.core.configureAppCheck
 import com.example.data.SadoFirestoreRepository
 import com.example.system.DeviceCommandExecutor
+import com.example.system.SadoAgentBus
 import com.example.system.SadoVoiceEngine
+import com.example.system.SadoWakeService
 import com.example.ui.AuthScreen
 import com.example.ui.ControlCenterScreen
+import com.example.ui.GeminiOpeningAuraOverlay
 import com.example.ui.PlannerScreen
 import com.example.ui.SadoViewModel
 import com.example.ui.ScreenCopilotScreen
@@ -149,6 +161,7 @@ class MainActivity : ComponentActivity() {
             !intent.getStringExtra(EXTRA_WAKE_COMMAND_TEXT).isNullOrBlank()
 
         if (isAssist) {
+            SadoAgentBus.triggerGeminiReveal()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 setShowWhenLocked(true)
                 setTurnScreenOn(true)
@@ -219,13 +232,43 @@ private fun SadoMainShell(
     onConsumeVoiceTrigger: () -> Unit,
     onConsumeWakeCommand: () -> Unit
 ) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: "voice"
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val geminiRevealEventId by SadoAgentBus.geminiRevealEventId.collectAsStateWithLifecycle()
+    val isListening by viewModel.voiceEngine.isListening.collectAsStateWithLifecycle()
+    val rmsLevel by viewModel.voiceEngine.rmsLevel.collectAsStateWithLifecycle()
+
+    val revealScale = remember { Animatable(1f) }
+
+    LaunchedEffect(geminiRevealEventId) {
+        if (geminiRevealEventId > 0L) {
+            revealScale.snapTo(0.96f)
+            revealScale.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    LaunchedEffect(prefs.wakeServiceEnabled, prefs.wakeWord) {
+        if (prefs.wakeServiceEnabled && !SadoWakeService.isRunning.value) {
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                SadoWakeService.start(context, prefs.wakeWord)
+            }
+        }
+    }
 
     LaunchedEffect(pendingVoiceTrigger) {
         if (pendingVoiceTrigger) {
+            SadoAgentBus.triggerGeminiReveal()
             navController.navigate("voice") { launchSingleTop = true }
             viewModel.startVoiceCommandListening()
             onConsumeVoiceTrigger()
@@ -234,6 +277,7 @@ private fun SadoMainShell(
 
     LaunchedEffect(pendingWakeCommand) {
         if (!pendingWakeCommand.isNullOrBlank()) {
+            SadoAgentBus.triggerGeminiReveal()
             navController.navigate("voice") { launchSingleTop = true }
             viewModel.submitVoiceOrTextCommand(pendingWakeCommand)
             onConsumeWakeCommand()
@@ -248,7 +292,14 @@ private fun SadoMainShell(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = revealScale.value
+                scaleY = revealScale.value
+            }
+    ) {
         val useRail = maxWidth >= 600.dp
 
         Scaffold(
@@ -354,5 +405,11 @@ private fun SadoMainShell(
                 }
             }
         }
+
+        GeminiOpeningAuraOverlay(
+            triggerId = geminiRevealEventId,
+            isListening = isListening,
+            rmsLevel = rmsLevel
+        )
     }
 }

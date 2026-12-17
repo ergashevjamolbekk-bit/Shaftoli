@@ -12,10 +12,13 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class SadoAccessibilityService : AccessibilityService() {
 
+    private var floatingOrbManager: SadoFloatingOrbManager? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         _isConnected.value = true
+        floatingOrbManager = SadoFloatingOrbManager(this).also { it.attach() }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -34,6 +37,8 @@ class SadoAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        floatingOrbManager?.detach()
+        floatingOrbManager = null
         if (instance === this) {
             instance = null
         }

@@ -17,7 +17,8 @@ data class SadoPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val wakeWord: String = "sado",
     val ttsEnabled: Boolean = true,
-    val wakeServiceEnabled: Boolean = false
+    val wakeServiceEnabled: Boolean = false,
+    val floatingOrbEnabled: Boolean = true
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -27,6 +28,7 @@ class SettingsDataStore(private val context: Context) {
         val WAKE_WORD = stringPreferencesKey("wake_word")
         val TTS_ENABLED = booleanPreferencesKey("tts_enabled")
         val WAKE_SERVICE_ENABLED = booleanPreferencesKey("wake_service_enabled")
+        val FLOATING_ORB_ENABLED = booleanPreferencesKey("floating_orb_enabled")
     }
 
     val preferencesFlow: Flow<SadoPreferences> = context.sadoDataStore.data.map { prefs ->
@@ -35,11 +37,13 @@ class SettingsDataStore(private val context: Context) {
         val wakeWord = prefs[Keys.WAKE_WORD]?.takeIf { it.isNotBlank() } ?: "sado"
         val ttsEnabled = prefs[Keys.TTS_ENABLED] ?: true
         val wakeServiceEnabled = prefs[Keys.WAKE_SERVICE_ENABLED] ?: false
+        val floatingOrbEnabled = prefs[Keys.FLOATING_ORB_ENABLED] ?: true
         SadoPreferences(
             themeMode = themeMode,
             wakeWord = wakeWord,
             ttsEnabled = ttsEnabled,
-            wakeServiceEnabled = wakeServiceEnabled
+            wakeServiceEnabled = wakeServiceEnabled,
+            floatingOrbEnabled = floatingOrbEnabled
         )
     }
 
@@ -60,5 +64,9 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setWakeServiceEnabled(enabled: Boolean) {
         context.sadoDataStore.edit { it[Keys.WAKE_SERVICE_ENABLED] = enabled }
+    }
+
+    suspend fun setFloatingOrbEnabled(enabled: Boolean) {
+        context.sadoDataStore.edit { it[Keys.FLOATING_ORB_ENABLED] = enabled }
     }
 }

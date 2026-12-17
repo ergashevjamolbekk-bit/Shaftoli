@@ -13,9 +13,12 @@ import com.example.data.DailyPlanItem
 import com.example.data.PlanCategory
 import com.example.data.PlanPriority
 import com.example.data.SadoFirestoreRepository
+import com.example.system.AgentOrbMode
 import com.example.system.DeviceCommandExecutor
 import com.example.system.SadoAccessibilityService
+import com.example.system.SadoAgentBus
 import com.example.system.SadoVoiceEngine
+import com.example.system.SadoWakeService
 import com.example.ui.theme.ThemeMode
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -128,6 +131,14 @@ class SadoViewModel(
     private val _copilotState = MutableStateFlow(CopilotUiState())
     val copilotState: StateFlow<CopilotUiState> = _copilotState.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            settingsDataStore.preferencesFlow.collect { prefs ->
+                SadoAgentBus.setFloatingOrbEnabled(prefs.floatingOrbEnabled)
+            }
+        }
+    }
+
     fun startVoiceCommandListening() {
         voiceEngine.startListening { spokenText ->
             submitVoiceOrTextCommand(spokenText)
@@ -147,6 +158,7 @@ class SadoViewModel(
         if (utterance.isEmpty()) return
 
         viewModelScope.launch {
+            SadoAgentBus.setOrbMode(AgentOrbMode.PROCESSING)
             _voiceState.update {
                 it.copy(
                     lastUserPrompt = utterance,
@@ -285,6 +297,12 @@ class SadoViewModel(
                     it.copy(
                         isProcessing = false,
                         errorMessage = e.localizedMessage ?: "AI buyruqni qayta ishlay olmadi."
+                    )
+                }
+            } finally {
+                if (!voiceEngine.isListening.value && !voiceEngine.isSpeaking.value) {
+                    SadoAgentBus.setOrbMode(
+                        if (SadoWakeService.isRunning.value) AgentOrbMode.WAKE_STANDBY else AgentOrbMode.IDLE
                     )
                 }
             }
@@ -483,6 +501,11 @@ class SadoViewModel(
 
     fun setWakeServiceEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsDataStore.setWakeServiceEnabled(enabled) }
+    }
+
+    fun setFloatingOrbEnabled(enabled: Boolean) {
+        SadoAgentBus.setFloatingOrbEnabled(enabled)
+        viewModelScope.launch { settingsDataStore.setFloatingOrbEnabled(enabled) }
     }
 
     override fun onCleared() {

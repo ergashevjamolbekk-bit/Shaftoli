@@ -265,6 +265,9 @@ class SadoAiService {
     }
 
     suspend fun parseUzbekVoiceCommand(utterance: String): ParsedDeviceIntent {
+        tryParseFastLocalUzbekCommand(utterance)?.let { fastMatch ->
+            return fastMatch
+        }
         val jsonString = runWithFallback(fastCommandPrimary, fastCommandFallback) { model ->
             val buffer = StringBuilder()
             model.generateContentStream(
@@ -288,6 +291,118 @@ class SadoAiService {
             numericValue = json.optInt("numericValue", -1),
             uzbekReply = json.optString("uzbekReply", "Buyruq bajarildi.")
         )
+    }
+
+    private fun tryParseFastLocalUzbekCommand(raw: String): ParsedDeviceIntent? {
+        val text = raw.trim().lowercase()
+            .replace("o‘", "o'")
+            .replace("oʻ", "o'")
+            .replace("g‘", "g'")
+            .replace("gʻ", "g'")
+        if (text.isBlank()) return null
+
+        // Reels / TikTok / Shorts swipe
+        if (text.contains("reels") || text.contains("rils") || text.contains("shorts") ||
+            text == "keyingisi" || text == "keyingi video" || text == "oldingisi"
+        ) {
+            return if (text.contains("olding") || text.contains("orqaga") || text.contains("qaytar")) {
+                ParsedDeviceIntent("REELS_PREVIOUS", uzbekReply = "Oldingi Reelsga qaytarildi.")
+            } else {
+                ParsedDeviceIntent("REELS_NEXT", uzbekReply = "Keyingi Reelsga o'tkazildi.")
+            }
+        }
+
+        // Scroll
+        if (text.contains("pastga sur") || text == "pastga") {
+            return ParsedDeviceIntent("SCROLL_DOWN", uzbekReply = "Sahifa pastga surildi.")
+        }
+        if (text.contains("tepaga sur") || text.contains("yuqoriga sur") || text == "yuqoriga") {
+            return ParsedDeviceIntent("SCROLL_UP", uzbekReply = "Sahifa yuqoriga surildi.")
+        }
+
+        // Volume commands
+        if (text.contains("ovoz") || text.contains("tovush")) {
+            val percentMatch = Regex("(\\d{1,3})\\s*(%|foiz)?").find(text)
+            if (percentMatch != null && (text.contains("qil") || text.contains("o'rnat") || text.contains("%") || text.contains("foiz"))) {
+                val pct = percentMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 100) ?: 50
+                return ParsedDeviceIntent("VOLUME_SET", numericValue = pct, uzbekReply = "Ovoz $pct% qilindi.")
+            }
+            if (text.contains("o'chir") || text.contains("ochir") || text.contains("mute")) {
+                return ParsedDeviceIntent("VOLUME_MUTE", uzbekReply = "Ovoz o'chirildi.")
+            }
+            if (text.contains("yoq") || text.contains("unmute")) {
+                return ParsedDeviceIntent("VOLUME_UNMUTE", uzbekReply = "Ovoz yoqildi.")
+            }
+            if (text.contains("pasay") || text.contains("kamay") || text.contains("tushir")) {
+                return ParsedDeviceIntent("VOLUME_DOWN", uzbekReply = "Ovoz pasaytirildi.")
+            }
+            if (text.contains("baland") || text.contains("ko'tar") || text.contains("kotar") || text.contains("oshir")) {
+                return ParsedDeviceIntent("VOLUME_UP", uzbekReply = "Ovoz ko'tarildi.")
+            }
+        }
+
+        // Flashlight
+        if (text.contains("chiroq") || text.contains("fonar")) {
+            return if (text.contains("o'chir") || text.contains("ochir")) {
+                ParsedDeviceIntent("FLASHLIGHT_OFF", uzbekReply = "Chiroq o'chirildi.")
+            } else {
+                ParsedDeviceIntent("FLASHLIGHT_ON", uzbekReply = "Chiroq yoqildi.")
+            }
+        }
+
+        // Connectivity & System panels
+        if (text.contains("samalyot") || text.contains("samolyot") || text.contains("aviarejim")) {
+            return ParsedDeviceIntent("AIRPLANE_MODE", uzbekReply = "Samalyot rejimi ochildi.")
+        }
+        if (text.contains("wi-fi") || text.contains("wifi") || text.contains("vayfay") || text.contains("vay fay")) {
+            return ParsedDeviceIntent("WIFI_SETTINGS", uzbekReply = "Wi-Fi paneli ochildi.")
+        }
+        if (text.contains("bluetooth") || text.contains("blutuz")) {
+            return ParsedDeviceIntent("BLUETOOTH_SETTINGS", uzbekReply = "Bluetooth sozlamalari ochildi.")
+        }
+        if (text.contains("yorug'lik") || text.contains("yoruglik")) {
+            return ParsedDeviceIntent("DISPLAY_BRIGHTNESS", uzbekReply = "Ekran yorug'ligi ochildi.")
+        }
+        if (text.contains("bezovta qilma")) {
+            return if (text.contains("o'chir") || text.contains("ochir")) {
+                ParsedDeviceIntent("DND_OFF", uzbekReply = "Bezovta qilmang o'chirildi.")
+            } else {
+                ParsedDeviceIntent("DND_ON", uzbekReply = "Bezovta qilmang yoqildi.")
+            }
+        }
+
+        // Navigation
+        if (text == "orqaga" || text == "orqaga qayt") {
+            return ParsedDeviceIntent("NAV_BACK", uzbekReply = "Orqaga qaytildi.")
+        }
+        if (text == "bosh ekran" || text.contains("uyga qayt") || text.contains("bosh ekranga")) {
+            return ParsedDeviceIntent("NAV_HOME", uzbekReply = "Bosh ekranga o'tildi.")
+        }
+        if (text.contains("bildirishnoma")) {
+            return ParsedDeviceIntent("OPEN_NOTIFICATIONS", uzbekReply = "Bildirishnomalar ochildi.")
+        }
+        if (text.contains("ekranni qulfla") || text == "qulfla") {
+            return ParsedDeviceIntent("LOCK_SCREEN", uzbekReply = "Ekran qulflandi.")
+        }
+
+        // Screen analysis & daily planner triggers
+        if (text.contains("ekranni tarjima") || text.contains("ekranni o'qi") || text.contains("ekranni tahlil")) {
+            return ParsedDeviceIntent("ANALYZE_SCREEN", uzbekReply = "Ekran tahlil qilinmoqda.")
+        }
+        if (text.contains("reja tuz") || text.contains("kunlik reja")) {
+            return ParsedDeviceIntent("CREATE_PLAN", target = raw, uzbekReply = "Kunlik reja tuzilmoqda.")
+        }
+
+        // Simple app launch: "<app> och" / "<app>ga kir"
+        val openMatch = Regex("^([a-z0-9\\s'_-]{2,28}?)\\s*(?:ni|ga)?\\s*(?:och|oching|kir|kiring)$").find(text)
+        if (openMatch != null) {
+            val appName = openMatch.groupValues[1].trim()
+            if (appName.isNotBlank() && !appName.contains("chiroq") && !appName.contains("ovoz") && !appName.contains("rejim")) {
+                return ParsedDeviceIntent("OPEN_APP", target = appName, uzbekReply = "$appName ochilmoqda.")
+            }
+        }
+
+        return null
     }
 
     fun streamUzbekResponse(prompt: String): Flow<String> = flow {
