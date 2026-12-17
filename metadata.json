@@ -1,0 +1,6 @@
+{
+  "name": "Sado AI",
+  "description": "O'zbek tilida mukammal ishlaydigan tezkor AI ovozli yordamchi va telefon boshqaruv agenti.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

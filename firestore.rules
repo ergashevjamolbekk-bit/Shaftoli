@@ -1,0 +1,125 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidDailyPlan(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 140 &&
+             data.timeSlot is string &&
+             data.timeSlot.size() >= 1 &&
+             data.timeSlot.size() <= 20 &&
+             data.durationMinutes is int &&
+             data.durationMinutes >= 5 &&
+             data.durationMinutes <= 720 &&
+             data.category in ['ISH', 'OQISH', 'SALOMATLIK', 'SHAXSIY'] &&
+             data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+             data.completed is bool &&
+             data.planDate is string &&
+             data.planDate.size() >= 1 &&
+             data.planDate.size() <= 20 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidCommandLog(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.utterance is string &&
+             data.utterance.size() >= 1 &&
+             data.utterance.size() <= 500 &&
+             data.actionType is string &&
+             data.actionType.size() >= 1 &&
+             data.actionType.size() <= 50 &&
+             data.assistantReply is string &&
+             data.assistantReply.size() <= 1500 &&
+             data.executed is bool &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    match /users/{userId}/daily_plans/{planId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(planId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(planId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'title', 'timeSlot', 'durationMinutes',
+                         'category', 'priority', 'completed', 'planDate',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'title', 'timeSlot', 'durationMinutes',
+                         'category', 'priority', 'notes', 'completed',
+                         'planDate', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidDailyPlan(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(planId) &&
+                       isValidDailyPlan(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'timeSlot', 'durationMinutes', 'category',
+                           'priority', 'notes', 'planDate', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(planId);
+    }
+
+    match /users/{userId}/command_logs/{logId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(logId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(logId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'utterance', 'actionType',
+                         'assistantReply', 'executed', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'utterance', 'actionType',
+                         'assistantReply', 'executed', 'createdAt'
+                       ]) &&
+                       isValidCommandLog(incoming(), userId);
+
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(logId);
+    }
+  }
+}

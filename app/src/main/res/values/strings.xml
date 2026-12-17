@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Sado AI</string>
+    <string name="accessibility_service_label">Sado AI Boshqaruv Xizmati</string>
+    <string name="accessibility_service_description">Ovozli buyruqlar orqali Reels va lentalarni o\'tkazish, tizim tugmalarini bosish hamda ekrandagi matnlarni tahlil va tarjima qilish uchun zarur.</string>
+    <string name="wake_notification_channel_name">Sado AI Ovozli Tinglash</string>
+    <string name="wake_notification_title">Sado AI faol</string>
+    <string name="wake_notification_body">Ekran o\'chiq bo\'lganda ham chaqiruv so\'zini tinglamoqda</string>
+    <string name="quick_tile_label">Sado AI</string>
+</resources>

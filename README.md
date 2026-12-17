@@ -1,11 +1,34 @@
-<div align="center">
+# Sado AI — O'zbekcha AI Ovozli Yordamchi va Telefon Boshqaruv Agenti
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**Sado AI** — o'zbek tilini mukammal tushunadigan, tezkor Gemini AI (Firebase AI Logic) bilan ishlaydigan, telefon funksiyalarini ovoz orqali boshqaruvchi hamda kunlik reja tuzuvchi zamonaviy Android (Jetpack Compose) ilovasi.
 
-  <h1>Built with AI Studio</h2>
+## Asosiy Imkoniyatlar
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Ovozli Boshqaruv (O'zbek tilida):** Ilovalarni ochish, qo'ng'iroq qilish, SMS/xabar tayyorlash, ovoz balandligi, chiroq (flashlight), Wi-Fi, Bluetooth, ekran yorug'ligi, Bezovta qilmang (DND) va samalyot rejimi sozlamalarini ochish.
+- **Reels va Lentalarni Ovoz bilan O'tkazish:** `SadoAccessibilityService` orqali Instagram Reels, TikTok va YouTube Shorts videolarini ovozli buyruq bilan keyingi/oldingi videoga o'tkazish va tizim navigatsiyasini boshqarish.
+- **Ekran Tahlili va Xabar Copilot (Ekran AI):** Joriy ekran matnini o'qish yoki Android Photo Picker orqali skrinshot yuklab o'zbek tiliga tarjima qilish, kelgan xabarlarni tahlil qilib javob tavsiya berish hamda tayyor xabar yozish.
+- **Kunlik Reja AI Agenti:** Kunlik maqsadlaringiz asosida vaqt bloklariga ajratilgan jadval tuzish va **Cloud Firestore** orqali hisobingizda saqlash.
+- **Ekran O'chiq Paytda Tinglash va Tezkor Chaqiruv:** `SadoWakeService` (`foregroundServiceType="microphone"`) yordamida «Sado» chaqiruv so'zini tinglash, Quick Settings Tile (`SadoTileService`) va tizimning standart ovozli yordamchisi (`ACTION_ASSIST` / `ACTION_VOICE_COMMAND`) sifatida ishlash.
+- **Qorong'i Rejim (Dark Mode) va Moslashuvchan UI:** Material 3 dizayn tizimi, maxsus ovoz to'lqini (Resonance Orb) animatsiyasi, qorong'i/yorug'/tizim mavzulari va planshetlar uchun moslashuvchan navigatsiya.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Texnologiyalar
 
-</div>
+- **Til va UI:** Kotlin, Jetpack Compose (Material 3), Navigation Compose, DataStore Preferences
+- **AI:** Firebase AI Logic (`gemini-3.5-flash-lite` tezkor buyruq klassifikatsiyasi va `gemini-4-hydrogen` tahlil/rejalashtirish uchun, App Check bilan)
+- **Ma'lumotlar bazasi va Autentifikatsiya:** Cloud Firestore, Firebase Auth (Google Sign-In / Jetpack Credential Manager)
+- **Qurilma integratsiyasi:** `AccessibilityService`, `SpeechRecognizer`, `TextToSpeech`, `ForegroundService`, `TileService`
+
+## Loyihani Yig'ish (Build)
+
+```bash
+# Kotlin kodini tekshirish
+./gradlew :app:compileDebugKotlin
+
+# Debug APK yig'ish
+./gradlew :app:assembleDebug
+
+# Firestore xavfsizlik qoidalarini tekshirish (emulator orqali)
+FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
+```
+
+> **Eslatma:** GitHub'ga yuklashdan oldin `app/google-services.json` faylingiz o'z Firebase loyihangizga ulanganiga va `firestore.rules` qoidalari deploy qilinganiga ishonch hosil qiling.
