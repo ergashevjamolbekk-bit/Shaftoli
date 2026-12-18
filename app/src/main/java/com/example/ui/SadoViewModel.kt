@@ -1,11 +1,13 @@
 package com.example.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.CopilotMode
 import com.example.ai.SadoAiService
+import com.example.core.AiVoiceProfile
 import com.example.core.SadoPreferences
 import com.example.core.SettingsDataStore
 import com.example.data.CommandLog
@@ -17,6 +19,7 @@ import com.example.system.AgentOrbMode
 import com.example.system.DeviceCommandExecutor
 import com.example.system.SadoAccessibilityService
 import com.example.system.SadoAgentBus
+import com.example.system.SadoTtsManager
 import com.example.system.SadoVoiceEngine
 import com.example.system.SadoWakeService
 import com.example.ui.theme.ThemeMode
@@ -136,11 +139,22 @@ class SadoViewModel(
             settingsDataStore.preferencesFlow.collect { prefs ->
                 SadoAgentBus.setFloatingOrbEnabled(prefs.floatingOrbEnabled)
                 SadoAgentBus.setWakeWord(prefs.wakeWord)
+                SadoAgentBus.setLiveSubtitlesEnabled(prefs.liveSubtitlesEnabled)
+                SadoTtsManager.updateVoicePreferences(prefs.aiVoiceProfile, prefs.ttsLocaleTag)
+            }
+        }
+        viewModelScope.launch {
+            SadoAgentBus.stopActiveVoiceEventId.collect { eventId ->
+                if (eventId > 0L) {
+                    voiceEngine.stopListening()
+                    voiceEngine.stopSpeaking()
+                }
             }
         }
     }
 
     fun startVoiceCommandListening() {
+        SadoAgentBus.setVoicePaused(false)
         voiceEngine.startListening { spokenText ->
             submitVoiceOrTextCommand(spokenText)
         }
@@ -150,13 +164,52 @@ class SadoViewModel(
         voiceEngine.stopListening()
     }
 
+    fun toggleVoicePause() {
+        val nextPaused = !SadoAgentBus.isVoicePaused.value
+        SadoAgentBus.setVoicePaused(nextPaused)
+        if (nextPaused) {
+            voiceEngine.stopListening()
+            voiceEngine.stopSpeaking()
+            SadoAgentBus.showSubtitle(
+                speaker = "Sado AI",
+                text = "Pauza — ovozli tinglash va suhbat to'xtatildi",
+                isUser = false,
+                autoClearMs = 2600L
+            )
+        } else {
+            SadoAgentBus.showSubtitle(
+                speaker = "Sado AI",
+                text = "Suhbat davom ettirildi",
+                isUser = false,
+                autoClearMs = 2000L
+            )
+        }
+    }
+
     fun consumePendingTabNavigation() {
         _voiceState.update { it.copy(pendingTabNavigation = null) }
+    }
+
+    fun openScreenTranslationFromOverlay(capturedText: String) {
+        _copilotState.update {
+            it.copy(
+                mode = CopilotMode.TRANSLATE,
+                inputText = capturedText.ifBlank { it.inputText },
+                errorMessage = null
+            )
+        }
+        _voiceState.update { it.copy(pendingTabNavigation = "copilot") }
+        if (capturedText.isNotBlank()) {
+            runCopilotAnalysis()
+        }
     }
 
     fun submitVoiceOrTextCommand(rawText: String) {
         val utterance = rawText.trim()
         if (utterance.isEmpty()) return
+
+        SadoAgentBus.setVoicePaused(false)
+        SadoAgentBus.showSubtitle(speaker = "Siz", text = utterance, isUser = true, autoClearMs = 6000L)
 
         viewModelScope.launch {
             SadoAgentBus.setOrbMode(AgentOrbMode.PROCESSING)
@@ -184,6 +237,7 @@ class SadoViewModel(
                                 pendingTabNavigation = "planner"
                             )
                         }
+                        SadoAgentBus.showSubtitle("Sado AI", "Kunlik reja tuzilmoqda...", isUser = false, autoClearMs = 4000L)
                         generateDailyPlanFromAgent(goal)
                         repository.logCommand(
                             currentUserId,
@@ -241,12 +295,14 @@ class SadoViewModel(
                                     actionExecuted = true
                                 )
                             }
+                            SadoAgentBus.showSubtitle("Sado AI", partial, isUser = false, autoClearMs = 7500L)
                         }
                         val finalReply = replyBuilder.toString().ifBlank { parsed.uzbekReply }
                         _voiceState.update {
                             it.copy(isProcessing = false, aiReplyText = finalReply)
                         }
-                        if (preferences.value.ttsEnabled) {
+                        SadoAgentBus.showSubtitle("Sado AI", finalReply, isUser = false, autoClearMs = 6500L)
+                        if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
                             voiceEngine.speak(finalReply)
                         }
                         repository.logCommand(
@@ -270,7 +326,8 @@ class SadoViewModel(
                                 requiresAccessibility = outcome.requiresAccessibility
                             )
                         }
-                        if (preferences.value.ttsEnabled) {
+                        SadoAgentBus.showSubtitle("Sado AI", reply, isUser = false, autoClearMs = 5000L)
+                        if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
                             voiceEngine.speak(reply)
                         }
                         repository.logCommand(
@@ -303,7 +360,11 @@ class SadoViewModel(
             } finally {
                 if (!voiceEngine.isListening.value && !voiceEngine.isSpeaking.value) {
                     SadoAgentBus.setOrbMode(
-                        if (SadoWakeService.isRunning.value) AgentOrbMode.WAKE_STANDBY else AgentOrbMode.IDLE
+                        when {
+                            SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
+                            SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
+                            else -> AgentOrbMode.IDLE
+                        }
                     )
                 }
             }
@@ -329,7 +390,8 @@ class SadoViewModel(
                                 errorMessage = null
                             )
                         }
-                        if (preferences.value.ttsEnabled) {
+                        SadoAgentBus.showSubtitle("Sado AI", response.agentSummary, isUser = false, autoClearMs = 5500L)
+                        if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
                             voiceEngine.speak(response.agentSummary)
                         }
                     },
@@ -464,8 +526,9 @@ class SadoViewModel(
                     _copilotState.update {
                         it.copy(isAnalyzing = false, streamingResult = accumulated)
                     }
+                    SadoAgentBus.showSubtitle("Sado AI", accumulated.take(200), isUser = false, autoClearMs = 7000L)
                 }
-                if (preferences.value.ttsEnabled && finalOutput.isNotBlank()) {
+                if (preferences.value.ttsEnabled && finalOutput.isNotBlank() && !SadoAgentBus.isVoicePaused.value) {
                     voiceEngine.speak(finalOutput.take(350))
                 }
             } catch (e: TimeoutCancellationException) {
@@ -507,6 +570,31 @@ class SadoViewModel(
     fun setFloatingOrbEnabled(enabled: Boolean) {
         SadoAgentBus.setFloatingOrbEnabled(enabled)
         viewModelScope.launch { settingsDataStore.setFloatingOrbEnabled(enabled) }
+    }
+
+    fun setLiveSubtitlesEnabled(enabled: Boolean) {
+        SadoAgentBus.setLiveSubtitlesEnabled(enabled)
+        viewModelScope.launch { settingsDataStore.setLiveSubtitlesEnabled(enabled) }
+    }
+
+    fun setAiVoiceProfile(profile: AiVoiceProfile, context: Context? = null) {
+        SadoTtsManager.updateVoicePreferences(profile, preferences.value.ttsLocaleTag)
+        viewModelScope.launch { settingsDataStore.setAiVoiceProfile(profile) }
+        if (context != null) {
+            SadoTtsManager.speakSample(context, profile, preferences.value.ttsLocaleTag)
+        }
+    }
+
+    fun setTtsLocaleTag(tag: String, context: Context? = null) {
+        SadoTtsManager.updateVoicePreferences(preferences.value.aiVoiceProfile, tag)
+        viewModelScope.launch { settingsDataStore.setTtsLocaleTag(tag) }
+        if (context != null) {
+            SadoTtsManager.speakSample(context, preferences.value.aiVoiceProfile, tag)
+        }
+    }
+
+    fun testAiVoice(context: Context) {
+        SadoTtsManager.speakSample(context, preferences.value.aiVoiceProfile, preferences.value.ttsLocaleTag)
     }
 
     override fun onCleared() {

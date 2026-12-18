@@ -8,18 +8,28 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
-import androidx.core.content.ContextCompat
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -37,6 +47,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -50,11 +61,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -121,16 +136,26 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_START_VOICE_LISTENING = "extra_start_voice_listening"
         const val EXTRA_WAKE_COMMAND_TEXT = "extra_wake_command_text"
+        const val EXTRA_NAV_TARGET = "extra_nav_target"
+        const val EXTRA_TRANSLATE_SCREEN_TEXT = "extra_translate_screen_text"
+        const val EXTRA_OPEN_VOICE_STUDIO = "extra_open_voice_studio"
     }
 
     private var pendingVoiceTrigger by mutableStateOf(false)
     private var pendingWakeCommand by mutableStateOf<String?>(null)
+    private var pendingNavTarget by mutableStateOf<String?>(null)
+    private var pendingTranslateText by mutableStateOf<String?>(null)
+    private var pendingOpenVoiceStudio by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         // Step 1: Configure Firebase App Check with launch intent before any UI or ViewModels
         configureAppCheck(this, intent)
+
+        // Restore floating orb visibility whenever user explicitly opens the app
+        SadoAgentBus.setOrbTemporarilyHidden(false)
+        SadoAgentBus.setVoicePaused(false)
 
         handleAssistIntent(intent)
         enableEdgeToEdge()
@@ -141,12 +166,26 @@ class MainActivity : ComponentActivity() {
             val prefs by settingsStore.preferencesFlow.collectAsStateWithLifecycle(
                 initialValue = com.example.core.SadoPreferences(themeMode = ThemeMode.DARK)
             )
+            val closeEventId by SadoAgentBus.closeAppEventId.collectAsStateWithLifecycle()
+
+            LaunchedEffect(closeEventId) {
+                if (closeEventId > 0L) {
+                    finishAndRemoveTask()
+                }
+            }
+
             SadoAiTheme(themeMode = prefs.themeMode) {
                 AppNavigation(
                     pendingVoiceTrigger = pendingVoiceTrigger,
                     pendingWakeCommand = pendingWakeCommand,
+                    pendingNavTarget = pendingNavTarget,
+                    pendingTranslateText = pendingTranslateText,
+                    pendingOpenVoiceStudio = pendingOpenVoiceStudio,
                     onConsumeVoiceTrigger = { pendingVoiceTrigger = false },
-                    onConsumeWakeCommand = { pendingWakeCommand = null }
+                    onConsumeWakeCommand = { pendingWakeCommand = null },
+                    onConsumeNavTarget = { pendingNavTarget = null },
+                    onConsumeTranslateText = { pendingTranslateText = null },
+                    onConsumeOpenVoiceStudio = { pendingOpenVoiceStudio = false }
                 )
             }
         }
@@ -155,11 +194,25 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        SadoAgentBus.setOrbTemporarilyHidden(false)
         handleAssistIntent(intent)
     }
 
     private fun handleAssistIntent(intent: Intent?) {
         if (intent == null) return
+        val navTarget = intent.getStringExtra(EXTRA_NAV_TARGET)
+        val translateText = intent.getStringExtra(EXTRA_TRANSLATE_SCREEN_TEXT)
+        val openVoiceStudio = intent.getBooleanExtra(EXTRA_OPEN_VOICE_STUDIO, false)
+        if (!navTarget.isNullOrBlank()) {
+            pendingNavTarget = navTarget
+        }
+        if (!translateText.isNullOrBlank()) {
+            pendingTranslateText = translateText
+        }
+        if (openVoiceStudio) {
+            pendingOpenVoiceStudio = true
+        }
+
         val isAssist = intent.action == Intent.ACTION_ASSIST ||
             intent.action == Intent.ACTION_VOICE_COMMAND ||
             intent.getBooleanExtra(EXTRA_START_VOICE_LISTENING, false) ||
@@ -174,7 +227,7 @@ class MainActivity : ComponentActivity() {
             val cmd = intent.getStringExtra(EXTRA_WAKE_COMMAND_TEXT)
             if (!cmd.isNullOrBlank()) {
                 pendingWakeCommand = cmd
-            } else {
+            } else if (intent.getBooleanExtra(EXTRA_START_VOICE_LISTENING, false)) {
                 pendingVoiceTrigger = true
             }
         }
@@ -185,8 +238,14 @@ class MainActivity : ComponentActivity() {
 private fun AppNavigation(
     pendingVoiceTrigger: Boolean,
     pendingWakeCommand: String?,
+    pendingNavTarget: String?,
+    pendingTranslateText: String?,
+    pendingOpenVoiceStudio: Boolean,
     onConsumeVoiceTrigger: () -> Unit,
     onConsumeWakeCommand: () -> Unit,
+    onConsumeNavTarget: () -> Unit,
+    onConsumeTranslateText: () -> Unit,
+    onConsumeOpenVoiceStudio: () -> Unit,
     auth: FirebaseAuth = Firebase.auth
 ) {
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
@@ -221,8 +280,14 @@ private fun AppNavigation(
                 viewModel = sadoViewModel,
                 pendingVoiceTrigger = pendingVoiceTrigger,
                 pendingWakeCommand = pendingWakeCommand,
+                pendingNavTarget = pendingNavTarget,
+                pendingTranslateText = pendingTranslateText,
+                pendingOpenVoiceStudio = pendingOpenVoiceStudio,
                 onConsumeVoiceTrigger = onConsumeVoiceTrigger,
-                onConsumeWakeCommand = onConsumeWakeCommand
+                onConsumeWakeCommand = onConsumeWakeCommand,
+                onConsumeNavTarget = onConsumeNavTarget,
+                onConsumeTranslateText = onConsumeTranslateText,
+                onConsumeOpenVoiceStudio = onConsumeOpenVoiceStudio
             )
         }
     }
@@ -234,8 +299,14 @@ private fun SadoMainShell(
     viewModel: SadoViewModel,
     pendingVoiceTrigger: Boolean,
     pendingWakeCommand: String?,
+    pendingNavTarget: String?,
+    pendingTranslateText: String?,
+    pendingOpenVoiceStudio: Boolean,
     onConsumeVoiceTrigger: () -> Unit,
-    onConsumeWakeCommand: () -> Unit
+    onConsumeWakeCommand: () -> Unit,
+    onConsumeNavTarget: () -> Unit,
+    onConsumeTranslateText: () -> Unit,
+    onConsumeOpenVoiceStudio: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -247,6 +318,9 @@ private fun SadoMainShell(
     val geminiRevealEventId by SadoAgentBus.geminiRevealEventId.collectAsStateWithLifecycle()
     val isListening by viewModel.voiceEngine.isListening.collectAsStateWithLifecycle()
     val rmsLevel by viewModel.voiceEngine.rmsLevel.collectAsStateWithLifecycle()
+    val liveSubtitle by SadoAgentBus.liveSubtitle.collectAsStateWithLifecycle()
+    val accConnected by SadoAccessibilityService.isConnected.collectAsStateWithLifecycle()
+    val orbTemporarilyHidden by SadoAgentBus.orbTemporarilyHidden.collectAsStateWithLifecycle()
 
     val revealScale = remember { Animatable(1f) }
 
@@ -275,6 +349,7 @@ private fun SadoMainShell(
         if (
             prefs.wakeServiceEnabled &&
             !SadoWakeService.isRunning.value &&
+            !SadoAgentBus.isVoicePaused.value &&
             lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         ) {
             val hasMic = ContextCompat.checkSelfPermission(
@@ -302,6 +377,27 @@ private fun SadoMainShell(
             navController.navigate("voice") { launchSingleTop = true }
             viewModel.submitVoiceOrTextCommand(pendingWakeCommand)
             onConsumeWakeCommand()
+        }
+    }
+
+    LaunchedEffect(pendingNavTarget, pendingTranslateText) {
+        val translate = pendingTranslateText
+        val target = pendingNavTarget
+        if (!translate.isNullOrBlank()) {
+            viewModel.openScreenTranslationFromOverlay(translate)
+            navController.navigate("copilot") { launchSingleTop = true }
+            onConsumeTranslateText()
+            onConsumeNavTarget()
+        } else if (!target.isNullOrBlank()) {
+            navController.navigate(target) { launchSingleTop = true }
+            onConsumeNavTarget()
+        }
+    }
+
+    LaunchedEffect(pendingOpenVoiceStudio) {
+        if (pendingOpenVoiceStudio) {
+            navController.navigate("controls") { launchSingleTop = true }
+            onConsumeOpenVoiceStudio()
         }
     }
 
@@ -374,54 +470,108 @@ private fun SadoMainShell(
                 }
             }
         ) { innerPadding ->
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useRail) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (useRail) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ) {
+                            SADO_TABS.forEach { tab ->
+                                val selected = currentRoute == tab.route
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = {
+                                        navController.navigate(tab.route) {
+                                            popUpTo("voice") { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = { Text(tab.label) },
+                                    modifier = Modifier.testTag("rail_tab_${tab.route}")
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
                     ) {
-                        SADO_TABS.forEach { tab ->
-                            val selected = currentRoute == tab.route
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = {
-                                    navController.navigate(tab.route) {
-                                        popUpTo("voice") { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
+                        NavHost(
+                            navController = navController,
+                            startDestination = "voice",
+                            modifier = Modifier
+                                .widthIn(max = 720.dp)
+                                .fillMaxSize()
+                        ) {
+                            composable("voice") {
+                                VoiceHubScreen(
+                                    viewModel = viewModel,
+                                    onNavigateToTab = { route ->
+                                        navController.navigate(route) { launchSingleTop = true }
                                     }
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.testTag("rail_tab_${tab.route}")
-                            )
+                                )
+                            }
+                            composable("planner") { PlannerScreen(viewModel = viewModel) }
+                            composable("copilot") { ScreenCopilotScreen(viewModel = viewModel) }
+                            composable("controls") { ControlCenterScreen(viewModel = viewModel) }
                         }
                     }
                 }
 
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter
+                // In-app fallback live subtitle HUD when system Accessibility overlay is off
+                val showInAppSubtitle = prefs.liveSubtitlesEnabled &&
+                    liveSubtitle != null &&
+                    !(accConnected && prefs.floatingOrbEnabled && !orbTemporarilyHidden)
+
+                AnimatedVisibility(
+                    visible = showInAppSubtitle,
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = "voice",
-                        modifier = Modifier
-                            .widthIn(max = 720.dp)
-                            .fillMaxSize()
-                    ) {
-                        composable("voice") { VoiceHubScreen(viewModel = viewModel) }
-                        composable("planner") { PlannerScreen(viewModel = viewModel) }
-                        composable("copilot") { ScreenCopilotScreen(viewModel = viewModel) }
-                        composable("controls") { ControlCenterScreen(viewModel = viewModel) }
+                    val sub = liveSubtitle
+                    if (sub != null) {
+                        val accent = if (sub.isUser) Color(0xFF06B6D4) else Color(0xFF10B981)
+                        Surface(
+                            color = Color(0xEC0B1221),
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.2.dp, accent.copy(alpha = 0.85f)),
+                            shadowElevation = 8.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = if (sub.isUser) "● Siz" else "✦ Sado AI",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accent
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = sub.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFFF8FAFC),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }

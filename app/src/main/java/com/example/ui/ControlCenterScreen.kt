@@ -8,6 +8,9 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -29,11 +33,14 @@ import androidx.compose.material.icons.rounded.Assistant
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +62,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -62,7 +71,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.AiVoiceProfile
+import com.example.core.TtsLocaleOption
 import com.example.system.SadoAccessibilityService
+import com.example.system.SadoTtsManager
 import com.example.system.SadoWakeService
 import com.example.ui.theme.ThemeMode
 import com.google.firebase.Firebase
@@ -82,6 +94,7 @@ fun ControlCenterScreen(
     val accConnected by SadoAccessibilityService.isConnected.collectAsStateWithLifecycle()
     val accEnabledInSettings by SadoAccessibilityService.isEnabledInSettings.collectAsStateWithLifecycle()
     val isDefaultAssistant by SadoAccessibilityService.isDefaultAssistant.collectAsStateWithLifecycle()
+    val activeLocaleLabel by SadoTtsManager.activeLocaleLabel.collectAsStateWithLifecycle()
 
     var wakeWordInput by remember(prefs.wakeWord) { mutableStateOf(prefs.wakeWord) }
     var volumePercent by remember {
@@ -119,7 +132,7 @@ fun ControlCenterScreen(
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Wake-Word & Screen-Off Listening Card
+        // Wake-Word, Floating Orb & Live Subtitles Card
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -239,7 +252,7 @@ fun ControlCenterScreen(
                                 )
                                 Text(
                                     text = if (accConnected) {
-                                        "Ovozga qarab tebranuvchi dumaloq shar boshqa ilovalar ustida ko'rinadi"
+                                        "Bosish: pauza • Bosib turish: tezkor menyu"
                                     } else {
                                         "Ko'rinishi uchun pastdagi Reels & Ekran xizmatini yoqing"
                                     },
@@ -256,6 +269,144 @@ fun ControlCenterScreen(
                             },
                             modifier = Modifier.testTag("floating_orb_switch")
                         )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ClosedCaption,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(
+                                    text = "Jonli subtitrlar (Siz va Sado AI)",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "Sizning va AI ning gaplarini ekranda subtitr qilib ko'rsatadi",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Switch(
+                            checked = prefs.liveSubtitlesEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.setLiveSubtitlesEnabled(enabled)
+                            },
+                            modifier = Modifier.testTag("live_subtitles_switch")
+                        )
+                    }
+                }
+            }
+        }
+
+        // AI Voice Studio Card
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(22.dp),
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RecordVoiceOver,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Column {
+                            Text("AI Ovozi Studiyasi", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = if (activeLocaleLabel.isNotBlank()) "Faol til dvigateli: $activeLocaleLabel"
+                                else "AI ovoz ohangi va tilini tanlang",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    AiVoiceProfile.entries.forEach { profile ->
+                        val selected = prefs.aiVoiceProfile == profile
+                        val accent = Color(profile.accentHex)
+                        Surface(
+                            color = if (selected) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                if (selected) 1.5.dp else 1.dp,
+                                if (selected) accent else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { viewModel.setAiVoiceProfile(profile, context) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(profile.titleUz, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(profile.subtitleUz, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (selected) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = accent)
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TtsLocaleOption.entries.forEach { opt ->
+                            FilterChip(
+                                selected = prefs.ttsLocaleTag == opt.tag,
+                                onClick = { viewModel.setTtsLocaleTag(opt.tag, context) },
+                                label = { Text(opt.labelUz) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { SadoTtsManager.openSystemTtsSettings(context) },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Tizim TTS")
+                        }
+                        Button(
+                            onClick = { viewModel.testAiVoice(context) },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Ovozni sinash")
+                        }
                     }
                 }
             }
