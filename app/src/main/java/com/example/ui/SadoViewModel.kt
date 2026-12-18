@@ -1,11 +1,14 @@
 package com.example.ui
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AudioCommandResult
 import com.example.ai.CopilotMode
+import com.example.ai.LensTranslationPatch
 import com.example.ai.SadoAiService
 import com.example.core.AiVoiceProfile
 import com.example.core.SadoPreferences
@@ -17,15 +20,18 @@ import com.example.data.PlanPriority
 import com.example.data.SadoFirestoreRepository
 import com.example.system.AgentOrbMode
 import com.example.system.DeviceCommandExecutor
+import com.example.system.ParsedDeviceIntent
 import com.example.system.SadoAccessibilityService
 import com.example.system.SadoAgentBus
 import com.example.system.SadoTtsManager
 import com.example.system.SadoVoiceEngine
 import com.example.system.SadoWakeService
+import com.example.system.VoicePrintAnalyzer
 import com.example.ui.theme.ThemeMode
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -70,6 +76,8 @@ data class CopilotUiState(
     val selectedBitmap: Bitmap? = null,
     val streamingResult: String = "",
     val isAnalyzing: Boolean = false,
+    val lensPatches: List<LensTranslationPatch> = emptyList(),
+    val showLensOverlayOnImage: Boolean = false,
     val errorMessage: String? = null
 )
 
@@ -140,7 +148,16 @@ class SadoViewModel(
                 SadoAgentBus.setFloatingOrbEnabled(prefs.floatingOrbEnabled)
                 SadoAgentBus.setWakeWord(prefs.wakeWord)
                 SadoAgentBus.setLiveSubtitlesEnabled(prefs.liveSubtitlesEnabled)
-                SadoTtsManager.updateVoicePreferences(prefs.aiVoiceProfile, prefs.ttsLocaleTag)
+                SadoAgentBus.updateOwnerVoiceConfig(
+                    onlyOwner = prefs.onlyOwnerVoiceEnabled,
+                    embedding = prefs.ownerVoiceEmbedding,
+                    threshold = prefs.ownerVoiceThreshold
+                )
+                SadoTtsManager.updateVoicePreferences(
+                    profile = prefs.aiVoiceProfile,
+                    localeTag = prefs.ttsLocaleTag,
+                    geminiHdVoice = prefs.geminiHdVoiceEnabled
+                )
             }
         }
         viewModelScope.launch {
@@ -155,8 +172,8 @@ class SadoViewModel(
 
     fun startVoiceCommandListening() {
         SadoAgentBus.setVoicePaused(false)
-        voiceEngine.startListening { spokenText ->
-            submitVoiceOrTextCommand(spokenText)
+        voiceEngine.startAudioCommandListening { audioResult ->
+            handleTranscribedAudioResult(audioResult)
         }
     }
 
@@ -204,6 +221,15 @@ class SadoViewModel(
         }
     }
 
+    private fun handleTranscribedAudioResult(audioResult: AudioCommandResult) {
+        val utterance = audioResult.transcript.trim()
+        if (utterance.isBlank()) return
+
+        viewModelScope.launch {
+            executeResolvedIntent(utterance = utterance, preParsedIntent = audioResult.intent)
+        }
+    }
+
     fun submitVoiceOrTextCommand(rawText: String) {
         val utterance = rawText.trim()
         if (utterance.isEmpty()) return
@@ -212,43 +238,70 @@ class SadoViewModel(
         SadoAgentBus.showSubtitle(speaker = "Siz", text = utterance, isUser = true, autoClearMs = 6000L)
 
         viewModelScope.launch {
-            SadoAgentBus.setOrbMode(AgentOrbMode.PROCESSING)
-            _voiceState.update {
-                it.copy(
-                    lastUserPrompt = utterance,
-                    aiReplyText = "",
-                    actionStatusBadge = "",
-                    requiresAccessibility = false,
-                    isProcessing = true,
-                    errorMessage = null
-                )
-            }
-            try {
-                val parsed = aiService.parseUzbekVoiceCommand(utterance)
-                when (parsed.actionType) {
-                    "CREATE_PLAN" -> {
-                        val goal = parsed.target.ifBlank { utterance }
+            executeResolvedIntent(utterance = utterance, preParsedIntent = null)
+        }
+    }
+
+    private suspend fun executeResolvedIntent(
+        utterance: String,
+        preParsedIntent: ParsedDeviceIntent?
+    ) {
+        SadoAgentBus.setOrbMode(AgentOrbMode.PROCESSING)
+        _voiceState.update {
+            it.copy(
+                lastUserPrompt = utterance,
+                aiReplyText = "",
+                actionStatusBadge = "",
+                requiresAccessibility = false,
+                isProcessing = true,
+                errorMessage = null
+            )
+        }
+
+        try {
+            val parsed = preParsedIntent ?: aiService.parseUzbekVoiceCommand(utterance)
+            when (parsed.actionType) {
+                "CREATE_PLAN" -> {
+                    val goal = parsed.target.ifBlank { utterance }
+                    _voiceState.update {
+                        it.copy(
+                            isProcessing = false,
+                            aiReplyText = "AI Agent siz uchun kunlik reja tuzmoqda...",
+                            actionStatusBadge = "Kunlik Reja Agent",
+                            actionExecuted = true,
+                            pendingTabNavigation = "planner"
+                        )
+                    }
+                    SadoAgentBus.showSubtitle("Sado AI", "Kunlik reja tuzilmoqda...", isUser = false, autoClearMs = 4000L)
+                    generateDailyPlanFromAgent(goal)
+                    repository.logCommand(
+                        currentUserId,
+                        utterance,
+                        "CREATE_PLAN",
+                        "Kunlik reja tuzish ishga tushirildi.",
+                        true
+                    )
+                }
+
+                "ANALYZE_SCREEN" -> {
+                    if (SadoAccessibilityService.isConnected.value) {
                         _voiceState.update {
                             it.copy(
                                 isProcessing = false,
-                                aiReplyText = "AI Agent siz uchun kunlik reja tuzmoqda...",
-                                actionStatusBadge = "Kunlik Reja Agent",
-                                actionExecuted = true,
-                                pendingTabNavigation = "planner"
+                                aiReplyText = "Google Lens uslubidagi ekran tarjima pardasi ishga tushirildi.",
+                                actionStatusBadge = "Sado Lens Parda",
+                                actionExecuted = true
                             )
                         }
-                        SadoAgentBus.showSubtitle("Sado AI", "Kunlik reja tuzilmoqda...", isUser = false, autoClearMs = 4000L)
-                        generateDailyPlanFromAgent(goal)
+                        SadoAgentBus.requestScreenLensTranslation()
                         repository.logCommand(
                             currentUserId,
                             utterance,
-                            "CREATE_PLAN",
-                            "Kunlik reja tuzish ishga tushirildi.",
+                            "ANALYZE_SCREEN",
+                            "Sado Lens ekran pardasi ochildi.",
                             true
                         )
-                    }
-
-                    "ANALYZE_SCREEN" -> {
+                    } else {
                         val captured = SadoAccessibilityService.instance?.captureCurrentScreenText().orEmpty()
                         _copilotState.update {
                             it.copy(
@@ -259,115 +312,120 @@ class SadoViewModel(
                         _voiceState.update {
                             it.copy(
                                 isProcessing = false,
-                                aiReplyText = if (captured.isNotBlank()) {
-                                    "Ekran matni olindi va Ekran AI ga uzatildi."
-                                } else {
-                                    "Ekran AI bo'limi ochildi. Joriy ekranni o'qish uchun Boshqaruv xizmatini yoqing yoki skrinshot tanlang."
-                                },
+                                aiReplyText = "Jonli ekran tarjima pardasi uchun Boshqaruv (Accessibility) xizmatini yoqing yoki skrinshot yuklang.",
                                 actionStatusBadge = "Ekran AI",
-                                actionExecuted = captured.isNotBlank(),
-                                requiresAccessibility = captured.isBlank() && SadoAccessibilityService.instance == null,
+                                actionExecuted = false,
+                                requiresAccessibility = true,
                                 pendingTabNavigation = "copilot"
                             )
-                        }
-                        if (captured.isNotBlank()) {
-                            runCopilotAnalysis()
                         }
                         repository.logCommand(
                             currentUserId,
                             utterance,
                             "ANALYZE_SCREEN",
                             _voiceState.value.aiReplyText,
-                            captured.isNotBlank()
+                            false
                         )
                     }
+                }
 
-                    "AI_CHAT" -> {
-                        val replyBuilder = StringBuilder()
-                        aiService.streamUzbekResponse(utterance).collect { partial ->
-                            replyBuilder.clear()
-                            replyBuilder.append(partial)
-                            _voiceState.update {
-                                it.copy(
-                                    isProcessing = false,
-                                    aiReplyText = partial,
-                                    actionStatusBadge = "Sado AI Javob",
-                                    actionExecuted = true
-                                )
-                            }
-                            SadoAgentBus.showSubtitle("Sado AI", partial, isUser = false, autoClearMs = 7500L)
-                        }
-                        val finalReply = replyBuilder.toString().ifBlank { parsed.uzbekReply }
-                        _voiceState.update {
-                            it.copy(isProcessing = false, aiReplyText = finalReply)
-                        }
-                        SadoAgentBus.showSubtitle("Sado AI", finalReply, isUser = false, autoClearMs = 6500L)
-                        if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
-                            voiceEngine.speak(finalReply)
-                        }
-                        repository.logCommand(
-                            currentUserId,
-                            utterance,
-                            "AI_CHAT",
-                            finalReply,
-                            true
-                        )
-                    }
-
-                    else -> {
-                        val outcome = commandExecutor.execute(parsed)
-                        val reply = outcome.statusMessage.ifBlank { parsed.uzbekReply }
+                "AI_CHAT" -> {
+                    val replyBuilder = StringBuilder()
+                    aiService.streamUzbekResponse(utterance).collect { partial ->
+                        replyBuilder.clear()
+                        replyBuilder.append(partial)
                         _voiceState.update {
                             it.copy(
                                 isProcessing = false,
-                                aiReplyText = reply,
-                                actionStatusBadge = parsed.actionType,
-                                actionExecuted = outcome.executed,
-                                requiresAccessibility = outcome.requiresAccessibility
+                                aiReplyText = partial,
+                                actionStatusBadge = "Sado AI Javob",
+                                actionExecuted = true
                             )
                         }
-                        SadoAgentBus.showSubtitle("Sado AI", reply, isUser = false, autoClearMs = 5000L)
-                        if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
-                            voiceEngine.speak(reply)
-                        }
-                        repository.logCommand(
-                            currentUserId,
-                            utterance,
-                            parsed.actionType,
-                            reply,
-                            outcome.executed
+                        SadoAgentBus.showSubtitle("Sado AI", partial, isUser = false, autoClearMs = 7500L)
+                    }
+                    val finalReply = replyBuilder.toString().ifBlank { parsed.uzbekReply }
+                    _voiceState.update {
+                        it.copy(isProcessing = false, aiReplyText = finalReply)
+                    }
+                    SadoAgentBus.showSubtitle("Sado AI", finalReply, isUser = false, autoClearMs = 6500L)
+                    if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
+                        voiceEngine.speak(finalReply)
+                    }
+                    repository.logCommand(
+                        currentUserId,
+                        utterance,
+                        "AI_CHAT",
+                        finalReply,
+                        true
+                    )
+                }
+
+                else -> {
+                    val outcome = commandExecutor.execute(parsed)
+                    val reply = outcome.statusMessage.ifBlank { parsed.uzbekReply }
+                    _voiceState.update {
+                        it.copy(
+                            isProcessing = false,
+                            aiReplyText = reply,
+                            actionStatusBadge = parsed.actionType,
+                            actionExecuted = outcome.executed,
+                            requiresAccessibility = outcome.requiresAccessibility
                         )
                     }
-                }
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Voice command timed out", e)
-                _voiceState.update {
-                    it.copy(
-                        isProcessing = false,
-                        errorMessage = "So'rov vaqti tugadi. Internet aloqasini tekshirib qayta urinib ko'ring."
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Voice command failed", e)
-                _voiceState.update {
-                    it.copy(
-                        isProcessing = false,
-                        errorMessage = e.localizedMessage ?: "AI buyruqni qayta ishlay olmadi."
-                    )
-                }
-            } finally {
-                if (!voiceEngine.isListening.value && !voiceEngine.isSpeaking.value) {
-                    SadoAgentBus.setOrbMode(
-                        when {
-                            SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
-                            SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
-                            else -> AgentOrbMode.IDLE
-                        }
+                    SadoAgentBus.showSubtitle("Sado AI", reply, isUser = false, autoClearMs = 5000L)
+                    if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
+                        voiceEngine.speak(reply)
+                    }
+                    repository.logCommand(
+                        currentUserId,
+                        utterance,
+                        parsed.actionType,
+                        reply,
+                        outcome.executed
                     )
                 }
             }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Voice command timed out", e)
+            _voiceState.update {
+                it.copy(
+                    isProcessing = false,
+                    errorMessage = "So'rov vaqti tugadi. Internet aloqasini tekshirib qayta urinib ko'ring."
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Voice command failed", e)
+            _voiceState.update {
+                it.copy(
+                    isProcessing = false,
+                    errorMessage = e.localizedMessage ?: "AI buyruqni qayta ishlay olmadi."
+                )
+            }
+        } finally {
+            if (!voiceEngine.isListening.value && !voiceEngine.isSpeaking.value) {
+                SadoAgentBus.setOrbMode(
+                    when {
+                        SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
+                        SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
+                        else -> AgentOrbMode.IDLE
+                    }
+                )
+            }
+        }
+    }
+
+    fun launchExternalScreenLensFromApp(activity: Activity?) {
+        if (!SadoAccessibilityService.isConnected.value) return
+        viewModelScope.launch {
+            try {
+                activity?.moveTaskToBack(true)
+            } catch (_: Throwable) {
+            }
+            delay(520L)
+            SadoAgentBus.requestScreenLensTranslation()
         }
     }
 
@@ -490,7 +548,49 @@ class SadoViewModel(
     }
 
     fun updateCopilotBitmap(bitmap: Bitmap?) {
-        _copilotState.update { it.copy(selectedBitmap = bitmap, errorMessage = null) }
+        _copilotState.update {
+            it.copy(
+                selectedBitmap = bitmap,
+                lensPatches = emptyList(),
+                showLensOverlayOnImage = false,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun toggleCopilotLensOverlay() {
+        _copilotState.update { it.copy(showLensOverlayOnImage = !it.showLensOverlayOnImage) }
+    }
+
+    fun runCopilotLensOnBitmap() {
+        val bmp = _copilotState.value.selectedBitmap ?: return
+        viewModelScope.launch {
+            _copilotState.update {
+                it.copy(isAnalyzing = true, errorMessage = null, lensPatches = emptyList())
+            }
+            try {
+                val patches = aiService.translateScreenImageWithBoxes(bmp)
+                val summary = patches.joinToString("\n") { "${it.originalText} → ${it.uzbekText}" }
+                _copilotState.update {
+                    it.copy(
+                        isAnalyzing = false,
+                        lensPatches = patches,
+                        showLensOverlayOnImage = patches.isNotEmpty(),
+                        streamingResult = if (patches.isNotEmpty()) summary else it.streamingResult,
+                        errorMessage = if (patches.isEmpty()) "Rasmda tarjima qilinadigan matn topilmadi." else null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _copilotState.update {
+                    it.copy(
+                        isAnalyzing = false,
+                        errorMessage = e.localizedMessage ?: "Lens tarjimada xatolik yuz berdi."
+                    )
+                }
+            }
+        }
     }
 
     fun captureLiveScreenTextForCopilot(): Boolean {
@@ -550,6 +650,42 @@ class SadoViewModel(
         }
     }
 
+    fun saveOwnerVoiceEnrollment(samples: List<List<Float>>) {
+        val merged = VoicePrintAnalyzer.mergeEmbeddings(samples)
+        if (merged.size < 16) return
+        viewModelScope.launch {
+            settingsDataStore.saveOwnerVoiceEmbedding(merged, autoEnable = true)
+            SadoAgentBus.updateOwnerVoiceConfig(
+                onlyOwner = true,
+                embedding = merged,
+                threshold = preferences.value.ownerVoiceThreshold
+            )
+        }
+    }
+
+    fun clearOwnerVoiceEnrollment() {
+        viewModelScope.launch {
+            settingsDataStore.clearOwnerVoiceEmbedding()
+            SadoAgentBus.updateOwnerVoiceConfig(
+                onlyOwner = false,
+                embedding = emptyList(),
+                threshold = preferences.value.ownerVoiceThreshold
+            )
+        }
+    }
+
+    fun setOnlyOwnerVoiceEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setOnlyOwnerVoiceEnabled(enabled)
+        }
+    }
+
+    fun setOwnerVoiceThreshold(threshold: Float) {
+        viewModelScope.launch {
+            settingsDataStore.setOwnerVoiceThreshold(threshold)
+        }
+    }
+
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { settingsDataStore.setThemeMode(mode) }
     }
@@ -561,6 +697,15 @@ class SadoViewModel(
     fun setTtsEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsDataStore.setTtsEnabled(enabled) }
         if (!enabled) voiceEngine.stopSpeaking()
+    }
+
+    fun setGeminiHdVoiceEnabled(enabled: Boolean) {
+        SadoTtsManager.updateVoicePreferences(
+            profile = preferences.value.aiVoiceProfile,
+            localeTag = preferences.value.ttsLocaleTag,
+            geminiHdVoice = enabled
+        )
+        viewModelScope.launch { settingsDataStore.setGeminiHdVoiceEnabled(enabled) }
     }
 
     fun setWakeServiceEnabled(enabled: Boolean) {
@@ -578,23 +723,46 @@ class SadoViewModel(
     }
 
     fun setAiVoiceProfile(profile: AiVoiceProfile, context: Context? = null) {
-        SadoTtsManager.updateVoicePreferences(profile, preferences.value.ttsLocaleTag)
+        SadoTtsManager.updateVoicePreferences(
+            profile = profile,
+            localeTag = preferences.value.ttsLocaleTag,
+            geminiHdVoice = preferences.value.geminiHdVoiceEnabled
+        )
         viewModelScope.launch { settingsDataStore.setAiVoiceProfile(profile) }
         if (context != null) {
-            SadoTtsManager.speakSample(context, profile, preferences.value.ttsLocaleTag)
+            SadoTtsManager.speakSample(
+                context = context,
+                profile = profile,
+                localeTag = preferences.value.ttsLocaleTag,
+                geminiHdVoice = preferences.value.geminiHdVoiceEnabled
+            )
         }
     }
 
     fun setTtsLocaleTag(tag: String, context: Context? = null) {
-        SadoTtsManager.updateVoicePreferences(preferences.value.aiVoiceProfile, tag)
+        SadoTtsManager.updateVoicePreferences(
+            profile = preferences.value.aiVoiceProfile,
+            localeTag = tag,
+            geminiHdVoice = preferences.value.geminiHdVoiceEnabled
+        )
         viewModelScope.launch { settingsDataStore.setTtsLocaleTag(tag) }
         if (context != null) {
-            SadoTtsManager.speakSample(context, preferences.value.aiVoiceProfile, tag)
+            SadoTtsManager.speakSample(
+                context = context,
+                profile = preferences.value.aiVoiceProfile,
+                localeTag = tag,
+                geminiHdVoice = preferences.value.geminiHdVoiceEnabled
+            )
         }
     }
 
     fun testAiVoice(context: Context) {
-        SadoTtsManager.speakSample(context, preferences.value.aiVoiceProfile, preferences.value.ttsLocaleTag)
+        SadoTtsManager.speakSample(
+            context = context,
+            profile = preferences.value.aiVoiceProfile,
+            localeTag = preferences.value.ttsLocaleTag,
+            geminiHdVoice = preferences.value.geminiHdVoiceEnabled
+        )
     }
 
     override fun onCleared() {

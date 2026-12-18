@@ -38,8 +38,10 @@ import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DoNotDisturbOn
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
@@ -74,6 +76,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.AiVoiceProfile
 import com.example.core.TtsLocaleOption
 import com.example.system.SadoAccessibilityService
+import com.example.system.SadoAgentBus
 import com.example.system.SadoTtsManager
 import com.example.system.SadoWakeService
 import com.example.ui.theme.ThemeMode
@@ -95,7 +98,9 @@ fun ControlCenterScreen(
     val accEnabledInSettings by SadoAccessibilityService.isEnabledInSettings.collectAsStateWithLifecycle()
     val isDefaultAssistant by SadoAccessibilityService.isDefaultAssistant.collectAsStateWithLifecycle()
     val activeLocaleLabel by SadoTtsManager.activeLocaleLabel.collectAsStateWithLifecycle()
+    val lastVoiceMatchPct by SadoAgentBus.lastVoiceMatchPercent.collectAsStateWithLifecycle()
 
+    var showVoiceMatchSheet by remember { mutableStateOf(false) }
     var wakeWordInput by remember(prefs.wakeWord) { mutableStateOf(prefs.wakeWord) }
     var volumePercent by remember {
         mutableFloatStateOf(viewModel.commandExecutor.getCurrentMediaVolumePercent().toFloat())
@@ -129,14 +134,93 @@ fun ControlCenterScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Voice Match (Mening Ovozim) Security Card
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(
+                    1.2.dp,
+                    if (prefs.onlyOwnerVoiceEnabled && prefs.hasEnrolledVoice) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
+                    } else {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                    }
+                ),
+                tonalElevation = 3.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Fingerprint,
+                            contentDescription = null,
+                            tint = if (prefs.hasEnrolledVoice) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Mening ovozim (Voice Match)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = when {
+                                    prefs.onlyOwnerVoiceEnabled && prefs.hasEnrolledVoice ->
+                                        "Faol — faqat sizning ovozingizda ishlaydi" + (lastVoiceMatchPct?.let { " ($it%)" } ?: "")
+                                    prefs.hasEnrolledVoice ->
+                                        "Ovoz namunasi saqlangan, himoya o'chirilgan"
+                                    else ->
+                                        "Gemini kabi shaxsiy ovozingizni o'rgating"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (prefs.onlyOwnerVoiceEnabled && prefs.hasEnrolledVoice) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        if (prefs.hasEnrolledVoice) {
+                            Switch(
+                                checked = prefs.onlyOwnerVoiceEnabled,
+                                onCheckedChange = { viewModel.setOnlyOwnerVoiceEnabled(it) }
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = { showVoiceMatchSheet = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("manage_voice_match_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(
+                            text = if (prefs.hasEnrolledVoice) "Ovoz namunasini sozlash / qayta yozish"
+                            else "Ovozni saqlash (3 bosqich)",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
         // Wake-Word, Floating Orb & Live Subtitles Card
         item {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
                 tonalElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -252,9 +336,9 @@ fun ControlCenterScreen(
                                 )
                                 Text(
                                     text = if (accConnected) {
-                                        "Bosish: pauza • Bosib turish: tezkor menyu"
+                                        "Bosish: pauza • Bosib turish: tezkor menyu & Lens"
                                     } else {
-                                        "Ko'rinishi uchun pastdagi Reels & Ekran xizmatini yoqing"
+                                        "Ko'rinishi uchun pastdagi Reels & Lens xizmatini yoqing"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -292,7 +376,7 @@ fun ControlCenterScreen(
                                     style = MaterialTheme.typography.titleSmall
                                 )
                                 Text(
-                                    text = "Sizning va AI ning gaplarini ekranda subtitr qilib ko'rsatadi",
+                                    text = "Sizning va AI ning gaplarini ekranda ko'rsatadi",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -311,11 +395,12 @@ fun ControlCenterScreen(
             }
         }
 
-        // AI Voice Studio Card
+        // Gemini HD Voice Studio Card
         item {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
                 tonalElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -332,13 +417,51 @@ fun ControlCenterScreen(
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.secondary
                         )
-                        Column {
-                            Text("AI Ovozi Studiyasi", style = MaterialTheme.typography.titleMedium)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("AI Ovozi Studiyasi", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                text = if (activeLocaleLabel.isNotBlank()) "Faol til dvigateli: $activeLocaleLabel"
-                                else "AI ovoz ohangi va tilini tanlang",
+                                text = if (activeLocaleLabel.isNotBlank()) "Faol ovoz: $activeLocaleLabel"
+                                else "Tiniq o'zbek AI ovozini tanlang",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    // Gemini HD Neural Voice Toggle
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.HighQuality,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column {
+                                    Text("Gemini HD Tabiiy Ovoz", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Sun'iy shovqinsiz, sof studiya sifatidagi o'zbekcha nutq",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = prefs.geminiHdVoiceEnabled,
+                                onCheckedChange = { viewModel.setGeminiHdVoiceEnabled(it) },
+                                modifier = Modifier.testTag("gemini_hd_voice_switch")
                             )
                         }
                     }
@@ -416,7 +539,8 @@ fun ControlCenterScreen(
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -453,9 +577,9 @@ fun ControlCenterScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             when {
-                                accConnected -> "Reels & Ekran xizmati: Faol ✓"
-                                accEnabledInSettings -> "Reels & Ekran: Qayta ulash kerak ↻"
-                                else -> "Reels o'tkazish va Ekran xizmatini yoqish"
+                                accConnected -> "Reels & Lens xizmati: Faol ✓"
+                                accEnabledInSettings -> "Reels & Lens: Qayta ulash kerak ↻"
+                                else -> "Reels o'tkazish va Lens xizmatini yoqish"
                             }
                         )
                     }
@@ -521,7 +645,8 @@ fun ControlCenterScreen(
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -622,7 +747,8 @@ fun ControlCenterScreen(
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -687,6 +813,13 @@ fun ControlCenterScreen(
                 }
             }
         }
+    }
+
+    if (showVoiceMatchSheet) {
+        VoiceMatchEnrollmentSheet(
+            viewModel = viewModel,
+            onDismiss = { showVoiceMatchSheet = false }
+        )
     }
 }
 

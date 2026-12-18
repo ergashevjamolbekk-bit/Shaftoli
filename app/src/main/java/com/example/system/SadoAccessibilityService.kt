@@ -7,16 +7,21 @@ import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import com.example.ai.ScreenTextBlock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,20 +53,25 @@ class SadoAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         try {
             val pkg = event?.packageName?.toString()
-            if (!pkg.isNullOrBlank() && pkg != packageName) {
-                _activePackageName.value = pkg
+            if (pkg.isNullOrBlank() || pkg == packageName || isSystemOverlayNoise(pkg)) {
+                return
             }
+            _activePackageName.value = pkg
             val now = android.os.SystemClock.uptimeMillis()
             if (now - lastTextScanAtMs >= 450L) {
                 lastTextScanAtMs = now
-                val captured = extractVisibleTextSafely()
-                if (captured.isNotBlank()) {
-                    _lastCapturedScreenText.value = captured
+                val blocks = extractExternalScreenBlocksInternal()
+                if (blocks.isNotEmpty()) {
+                    _lastCapturedExternalBlocks.value = blocks
+                    _lastCapturedScreenText.value = blocks.joinToString("\n") { it.text }.take(3500)
                 }
             }
         } catch (_: Throwable) {
         }
     }
+
+    private fun isSystemOverlayNoise(pkg: String): Boolean =
+        pkg == "com.android.systemui" && _activePackageName.value.isNotBlank()
 
     override fun onInterrupt() {
         // No-op
@@ -140,42 +150,187 @@ class SadoAccessibilityService : AccessibilityService() {
     }
 
     fun captureCurrentScreenText(): String {
-        val text = extractVisibleTextSafely()
-        if (text.isNotBlank()) {
-            _lastCapturedScreenText.value = text
+        val blocks = extractExternalScreenBlocksInternal()
+        if (blocks.isNotEmpty()) {
+            _lastCapturedExternalBlocks.value = blocks
+            val joined = blocks.joinToString("\n") { it.text }.take(3500)
+            _lastCapturedScreenText.value = joined
+            return joined
         }
-        return text.ifBlank { _lastCapturedScreenText.value }
+        return _lastCapturedScreenText.value
     }
 
-    private fun extractVisibleTextSafely(): String {
-        return try {
-            val root = rootInActiveWindow ?: return ""
-            val lines = LinkedHashSet<String>()
-            collectNodeText(root, lines, depth = 0)
-            lines.joinToString("\n").take(3500)
+    fun captureExternalScreenBlocks(): List<ScreenTextBlock> {
+        val fresh = extractExternalScreenBlocksInternal()
+        if (fresh.isNotEmpty()) {
+            _lastCapturedExternalBlocks.value = fresh
+            _lastCapturedScreenText.value = fresh.joinToString("\n") { it.text }.take(3500)
+            return fresh
+        }
+        return _lastCapturedExternalBlocks.value
+    }
+
+    fun captureExternalScreenshot(onResult: (Bitmap?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onResult(null)
+            return
+        }
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        var hwBitmap: Bitmap? = null
+                        try {
+                            hwBitmap = Bitmap.wrapHardwareBuffer(
+                                screenshot.hardwareBuffer,
+                                screenshot.colorSpace
+                            )
+                            val software = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                            if (software == null) {
+                                onResult(null)
+                            } else {
+                                onResult(scaleBitmapForVision(software, 1080))
+                            }
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Failed to unwrap screenshot buffer", t)
+                            onResult(null)
+                        } finally {
+                            try {
+                                hwBitmap?.recycle()
+                            } catch (_: Throwable) {
+                            }
+                            try {
+                                screenshot.hardwareBuffer.close()
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        Log.w(TAG, "takeScreenshot failed with errorCode=$errorCode")
+                        onResult(null)
+                    }
+                }
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "takeScreenshot unsupported or threw", t)
+            onResult(null)
+        }
+    }
+
+    private fun scaleBitmapForVision(source: Bitmap, maxDim: Int): Bitmap {
+        if (source.width <= maxDim && source.height <= maxDim) return source
+        val scale = maxDim.toFloat() / maxOf(source.width, source.height).toFloat()
+        val scaled = Bitmap.createScaledBitmap(
+            source,
+            (source.width * scale).toInt().coerceAtLeast(1),
+            (source.height * scale).toInt().coerceAtLeast(1),
+            true
+        )
+        if (scaled !== source) {
+            source.recycle()
+        }
+        return scaled
+    }
+
+    private fun extractExternalScreenBlocksInternal(): List<ScreenTextBlock> {
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val out = ArrayList<ScreenTextBlock>()
+        val seenKeys = HashSet<String>()
+
+        try {
+            val externalRoots = ArrayList<AccessibilityNodeInfo>()
+            val allWindows = try {
+                windows
+            } catch (_: Throwable) {
+                null
+            }
+            if (!allWindows.isNullOrEmpty()) {
+                for (win in allWindows) {
+                    if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
+                    val root = win.root ?: continue
+                    val rootPkg = root.packageName?.toString().orEmpty()
+                    if (rootPkg == packageName) continue
+                    if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION || win.isActive) {
+                        externalRoots.add(root)
+                    }
+                }
+            }
+            if (externalRoots.isEmpty()) {
+                val activeRoot = rootInActiveWindow
+                val rootPkg = activeRoot?.packageName?.toString().orEmpty()
+                if (activeRoot != null && rootPkg != packageName) {
+                    externalRoots.add(activeRoot)
+                }
+            }
+
+            for (root in externalRoots) {
+                collectBlocksRecursive(
+                    node = root,
+                    out = out,
+                    seenKeys = seenKeys,
+                    screenW = screenW,
+                    screenH = screenH,
+                    depth = 0
+                )
+            }
         } catch (_: Throwable) {
-            ""
         }
+        return out
     }
 
-    private fun collectNodeText(
+    private fun collectBlocksRecursive(
         node: AccessibilityNodeInfo?,
-        out: MutableSet<String>,
+        out: MutableList<ScreenTextBlock>,
+        seenKeys: MutableSet<String>,
+        screenW: Int,
+        screenH: Int,
         depth: Int
     ) {
-        if (node == null || depth > 18 || out.size > 80) return
-        val text = node.text?.toString()?.trim()
-        if (!text.isNullOrBlank() && text.length > 1) {
-            out.add(text)
+        if (node == null || depth > 20 || out.size >= 55) return
+        if (!node.isVisibleToUser) return
+
+        val nodePkg = node.packageName?.toString().orEmpty()
+        if (nodePkg == packageName) return
+
+        val text = node.text?.toString()?.trim().orEmpty()
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+
+        val validBounds = rect.width() >= 20 &&
+            rect.height() >= 14 &&
+            rect.right > 0 &&
+            rect.bottom > 0 &&
+            rect.left < screenW &&
+            rect.top < screenH
+
+        if (text.length >= 2 && validBounds && !isLikelyPureUiNoise(text)) {
+            val clamped = Rect(
+                rect.left.coerceIn(0, screenW - 1),
+                rect.top.coerceIn(0, screenH - 1),
+                rect.right.coerceIn(1, screenW),
+                rect.bottom.coerceIn(1, screenH)
+            )
+            val key = "${text.take(40)}@${clamped.left / 12},${clamped.top / 12}"
+            if (seenKeys.add(key)) {
+                out.add(ScreenTextBlock(id = out.size, text = text, bounds = clamped))
+            }
         }
-        val desc = node.contentDescription?.toString()?.trim()
-        if (!desc.isNullOrBlank() && desc.length > 1 && desc != text) {
-            out.add(desc)
-        }
+
         for (i in 0 until node.childCount) {
-            val child = node.getChild(i)
-            collectNodeText(child, out, depth + 1)
+            collectBlocksRecursive(node.getChild(i), out, seenKeys, screenW, screenH, depth + 1)
         }
+    }
+
+    private fun isLikelyPureUiNoise(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.length <= 1) return true
+        // Skip purely punctuation
+        return trimmed.all { !it.isLetterOrDigit() }
     }
 
     companion object {
@@ -197,6 +352,9 @@ class SadoAccessibilityService : AccessibilityService() {
 
         private val _lastCapturedScreenText = MutableStateFlow("")
         val lastCapturedScreenText: StateFlow<String> = _lastCapturedScreenText.asStateFlow()
+
+        private val _lastCapturedExternalBlocks = MutableStateFlow<List<ScreenTextBlock>>(emptyList())
+        val lastCapturedExternalBlocks: StateFlow<List<ScreenTextBlock>> = _lastCapturedExternalBlocks.asStateFlow()
 
         fun refreshSystemStates(context: Context) {
             _isConnected.value = instance != null

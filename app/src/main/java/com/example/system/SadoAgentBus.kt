@@ -66,11 +66,27 @@ object SadoAgentBus {
     private val _openVoiceStudioEventId = MutableStateFlow(0L)
     val openVoiceStudioEventId: StateFlow<Long> = _openVoiceStudioEventId.asStateFlow()
 
+    private val _screenLensTranslateEventId = MutableStateFlow(0L)
+    val screenLensTranslateEventId: StateFlow<Long> = _screenLensTranslateEventId.asStateFlow()
+
     private val _wakeCommandRequest = MutableStateFlow<Pair<Long, Boolean>?>(null)
     val wakeCommandRequest: StateFlow<Pair<Long, Boolean>?> = _wakeCommandRequest.asStateFlow()
 
     private val _wakeWord = MutableStateFlow("sado")
     val wakeWord: StateFlow<String> = _wakeWord.asStateFlow()
+
+    // Owner Voice Match shared state (synced from SettingsDataStore)
+    private val _onlyOwnerVoiceEnabled = MutableStateFlow(false)
+    val onlyOwnerVoiceEnabled: StateFlow<Boolean> = _onlyOwnerVoiceEnabled.asStateFlow()
+
+    private val _ownerVoiceEmbedding = MutableStateFlow<List<Float>>(emptyList())
+    val ownerVoiceEmbedding: StateFlow<List<Float>> = _ownerVoiceEmbedding.asStateFlow()
+
+    private val _ownerVoiceThreshold = MutableStateFlow(0.78f)
+    val ownerVoiceThreshold: StateFlow<Float> = _ownerVoiceThreshold.asStateFlow()
+
+    private val _lastVoiceMatchPercent = MutableStateFlow<Int?>(null)
+    val lastVoiceMatchPercent: StateFlow<Int?> = _lastVoiceMatchPercent.asStateFlow()
 
     fun setOrbMode(mode: AgentOrbMode) {
         _orbMode.value = mode
@@ -146,6 +162,31 @@ object SadoAgentBus {
         }
     }
 
+    fun updateOwnerVoiceConfig(
+        onlyOwner: Boolean,
+        embedding: List<Float>,
+        threshold: Float
+    ) {
+        _onlyOwnerVoiceEnabled.value = onlyOwner && embedding.size >= 16
+        _ownerVoiceEmbedding.value = embedding
+        _ownerVoiceThreshold.value = threshold.coerceIn(0.62f, 0.90f)
+    }
+
+    fun verifySpeakerIfEnforced(samples: ShortArray): Pair<Boolean, Int?> {
+        val ownerVec = _ownerVoiceEmbedding.value
+        if (!_onlyOwnerVoiceEnabled.value || ownerVec.size < 16) {
+            return true to null
+        }
+        val candidateVec = VoicePrintAnalyzer.computeEmbedding(samples)
+        if (candidateVec.isEmpty()) {
+            return false to 0
+        }
+        val similarity = VoicePrintAnalyzer.cosineSimilarity(ownerVec, candidateVec)
+        val pct = (similarity * 100f).toInt().coerceIn(0, 100)
+        _lastVoiceMatchPercent.value = pct
+        return (similarity >= _ownerVoiceThreshold.value) to pct
+    }
+
     fun setAppMicBusy(busy: Boolean) {
         _appMicBusy.value = busy
     }
@@ -160,6 +201,10 @@ object SadoAgentBus {
 
     fun requestOpenVoiceStudio() {
         _openVoiceStudioEventId.value = System.currentTimeMillis()
+    }
+
+    fun requestScreenLensTranslation() {
+        _screenLensTranslateEventId.value = System.currentTimeMillis()
     }
 
     fun requestCloseApp() {

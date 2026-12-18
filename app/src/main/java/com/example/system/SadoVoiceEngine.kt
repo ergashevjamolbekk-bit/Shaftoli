@@ -1,24 +1,45 @@
 package com.example.system
 
+import android.Manifest
 import android.content.Context
-import android.content.Intent
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import android.content.pm.PackageManager
 import android.util.Log
+import androidx.core.content.ContextCompat
+import com.example.ai.AudioCommandResult
+import com.example.ai.SadoAiService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 private const val TAG = "SadoVoiceEngine"
 
-class SadoVoiceEngine(private val context: Context) {
+data class EnrollmentCaptureOutcome(
+    val embedding: List<Float>,
+    val hadSpeech: Boolean,
+    val errorMessage: String? = null
+)
 
-    private var speechRecognizer: SpeechRecognizer? = null
+class SadoVoiceEngine(
+    private val context: Context,
+    private val aiService: SadoAiService = SadoAiService()
+) {
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var captureJob: Job? = null
+    @Volatile
+    private var stopRequested = false
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
+
+    private val _isTranscribing = MutableStateFlow(false)
+    val isTranscribing: StateFlow<Boolean> = _isTranscribing.asStateFlow()
 
     private val _rmsLevel = MutableStateFlow(0f)
     val rmsLevel: StateFlow<Float> = _rmsLevel.asStateFlow()
@@ -33,152 +54,197 @@ class SadoVoiceEngine(private val context: Context) {
     private val _speechError = MutableStateFlow<String?>(null)
     val speechError: StateFlow<String?> = _speechError.asStateFlow()
 
-    private var onFinalResultCallback: ((String) -> Unit)? = null
-
     init {
         SadoTtsManager.ensureInitialized(context)
     }
 
     fun startListening(onFinalResult: (String) -> Unit) {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            _speechError.value = "Qurilmada ovozni tanish xizmati topilmadi. Pastdagi matn maydonidan foydalaning."
+        startAudioCommandListening { audioResult ->
+            if (audioResult.transcript.isNotBlank()) {
+                onFinalResult(audioResult.transcript)
+            }
+        }
+    }
+
+    fun startAudioCommandListening(onAudioResult: (AudioCommandResult) -> Unit) {
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            _speechError.value = "Mikrofon ruxsati berilmagan."
             return
         }
+
+        captureJob?.cancel()
+        stopRequested = false
         SadoAgentBus.setVoicePaused(false)
         stopSpeaking()
-        onFinalResultCallback = onFinalResult
         _speechError.value = null
-        _partialTranscript.value = ""
+        _partialTranscript.value = "Gapiring, tinglayapman..."
         SadoAgentBus.setAppMicBusy(true)
         SadoAgentBus.setOrbMode(AgentOrbMode.LISTENING)
         SadoAgentBus.triggerGeminiReveal()
+        _isListening.value = true
 
-        try {
-            speechRecognizer?.destroy()
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext).apply {
-                setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {
-                        _isListening.value = true
-                        SadoAgentBus.setOrbMode(AgentOrbMode.LISTENING)
+        captureJob = engineScope.launch {
+            try {
+                val clip = SadoAudioCaptureManager.captureActiveSpeech(
+                    maxDurationMs = 9_500L,
+                    silenceAutoStopMs = 1_100L,
+                    noSpeechTimeoutMs = 5_200L,
+                    shouldStop = { stopRequested || SadoAgentBus.isVoicePaused.value },
+                    onRms = { level ->
+                        _rmsLevel.value = level
+                        SadoAgentBus.setRmsLevel(level)
+                    },
+                    onSpeechStarted = {
+                        _partialTranscript.value = "Ovoz eshitilmoqda..."
                     }
+                )
 
-                    override fun onBeginningOfSpeech() {
-                        _isListening.value = true
-                    }
+                _isListening.value = false
+                _rmsLevel.value = 0f
+                SadoAgentBus.setRmsLevel(0f)
 
-                    override fun onRmsChanged(rmsdB: Float) {
-                        val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                        _rmsLevel.value = normalized
-                        SadoAgentBus.setRmsLevel(normalized)
-                    }
+                if (SadoAgentBus.isVoicePaused.value) {
+                    _partialTranscript.value = ""
+                    return@launch
+                }
 
-                    override fun onBufferReceived(buffer: ByteArray?) {}
+                if (!clip.hadSpeech) {
+                    _partialTranscript.value = ""
+                    _speechError.value = "Ovoz eshitilmadi, qayta urinib ko'ring."
+                    return@launch
+                }
 
-                    override fun onEndOfSpeech() {
-                        _isListening.value = false
-                        _rmsLevel.value = 0f
-                        SadoAgentBus.setRmsLevel(0f)
-                    }
+                // Step 1: Check Voice Match owner embedding if strict mode is enabled
+                val (speakerOk, matchPct) = SadoAgentBus.verifySpeakerIfEnforced(clip.pcmSamples)
+                if (!speakerOk) {
+                    val pctText = matchPct?.let { "$it%" } ?: "past"
+                    val msg = "Ovoz mos kelmadi ($pctText) — faqat egasining ovozi qabul qilinadi."
+                    _partialTranscript.value = ""
+                    _speechError.value = msg
+                    SadoAgentBus.showSubtitle("Sado AI", msg, isUser = false, autoClearMs = 3600L)
+                    return@launch
+                }
 
-                    override fun onError(error: Int) {
-                        _isListening.value = false
-                        _rmsLevel.value = 0f
-                        SadoAgentBus.setRmsLevel(0f)
-                        SadoAgentBus.setAppMicBusy(false)
-                        SadoAgentBus.setOrbMode(
-                            when {
-                                SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
-                                SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
-                                else -> AgentOrbMode.IDLE
-                            }
-                        )
-                        if (error == SpeechRecognizer.ERROR_CLIENT && SadoAgentBus.isVoicePaused.value) {
-                            return
+                // Step 2: Gemini multimodal Uzbek audio transcription + command classification
+                _isTranscribing.value = true
+                _partialTranscript.value = "O'zbekcha nutq tahlil qilinmoqda..."
+                SadoAgentBus.setOrbMode(AgentOrbMode.PROCESSING)
+
+                val result = aiService.transcribeAndParseVoiceAudio(clip.wavBytes)
+                _isTranscribing.value = false
+
+                if (result.transcript.isBlank()) {
+                    _partialTranscript.value = ""
+                    _speechError.value = "Nutq aniqlanmadi, aniqroq gapirib ko'ring."
+                    return@launch
+                }
+
+                _partialTranscript.value = result.transcript
+                SadoAgentBus.showSubtitle(
+                    speaker = "Siz",
+                    text = result.transcript,
+                    isUser = true,
+                    autoClearMs = 5500L
+                )
+                onAudioResult(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Audio capture/transcription failed", t)
+                _partialTranscript.value = ""
+                _speechError.value = t.localizedMessage ?: "Ovozni tahlil qilishda xatolik."
+            } finally {
+                _isListening.value = false
+                _isTranscribing.value = false
+                _rmsLevel.value = 0f
+                SadoAgentBus.setRmsLevel(0f)
+                SadoAgentBus.setAppMicBusy(false)
+                if (!_isTranscribing.value && !isSpeaking.value) {
+                    SadoAgentBus.setOrbMode(
+                        when {
+                            SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
+                            SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
+                            else -> AgentOrbMode.IDLE
                         }
-                        _speechError.value = when (error) {
-                            SpeechRecognizer.ERROR_AUDIO -> "Mikrofon ovozni yozib ololmadi."
-                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Mikrofon ruxsati berilmagan."
-                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                                "Ovoz tanish uchun internet aloqasi kerak."
-                            SpeechRecognizer.ERROR_NO_MATCH -> "Ovoz eshitilmadi, qayta urinib ko'ring."
-                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Hech qanday nutq aniqlanmadi."
-                            else -> "Ovoz tanishda xatolik ($error)."
-                        }
-                    }
-
-                    override fun onResults(results: Bundle?) {
-                        _isListening.value = false
-                        _rmsLevel.value = 0f
-                        SadoAgentBus.setRmsLevel(0f)
-                        SadoAgentBus.setAppMicBusy(false)
-                        if (SadoAgentBus.isVoicePaused.value) return
-                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val best = matches?.firstOrNull()?.trim().orEmpty()
-                        if (best.isNotBlank()) {
-                            _partialTranscript.value = best
-                            SadoAgentBus.showSubtitle(speaker = "Siz", text = best, isUser = true, autoClearMs = 4500L)
-                            onFinalResultCallback?.invoke(best)
-                        } else {
-                            SadoAgentBus.setOrbMode(
-                                if (SadoWakeService.isRunning.value) AgentOrbMode.WAKE_STANDBY else AgentOrbMode.IDLE
-                            )
-                            _speechError.value = "Buyruq aniqlanmadi, qayta gapiring."
-                        }
-                    }
-
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        val partial = partialResults
-                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()
-                            ?.trim()
-                        if (!partial.isNullOrBlank()) {
-                            _partialTranscript.value = partial
-                            SadoAgentBus.showSubtitle(speaker = "Siz", text = partial, isUser = true, autoClearMs = 6000L)
-                        }
-                    }
-
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
+                    )
+                }
             }
+        }
+    }
 
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "uz-UZ")
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "uz-UZ")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            }
-            speechRecognizer?.startListening(intent)
-            _isListening.value = true
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to start speech recognizer", t)
-            _isListening.value = false
-            SadoAgentBus.setAppMicBusy(false)
-            SadoAgentBus.setOrbMode(
-                if (SadoWakeService.isRunning.value) AgentOrbMode.WAKE_STANDBY else AgentOrbMode.IDLE
+    suspend fun recordEnrollmentSample(
+        onRms: (Float) -> Unit,
+        shouldStop: () -> Boolean
+    ): EnrollmentCaptureOutcome {
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            return EnrollmentCaptureOutcome(emptyList(), false, "Mikrofon ruxsati berilmagan.")
+        }
+
+        stopListening()
+        stopSpeaking()
+        SadoAgentBus.setAppMicBusy(true)
+        return try {
+            val clip = SadoAudioCaptureManager.captureActiveSpeech(
+                maxDurationMs = 5_500L,
+                silenceAutoStopMs = 950L,
+                noSpeechTimeoutMs = 4_800L,
+                shouldStop = shouldStop,
+                onRms = onRms
             )
-            _speechError.value = t.localizedMessage ?: "Ovoz tanishni boshlashda xatolik."
+            if (!clip.hadSpeech) {
+                EnrollmentCaptureOutcome(emptyList(), false, "Ovoz eshitilmadi. Jumlani balandroq o'qing.")
+            } else {
+                val embedding = VoicePrintAnalyzer.computeEmbedding(clip.pcmSamples)
+                if (embedding.size < 16) {
+                    EnrollmentCaptureOutcome(emptyList(), true, "Namuna qisqa bo'ldi, jumlani to'liq o'qing.")
+                } else {
+                    EnrollmentCaptureOutcome(embedding = embedding, hadSpeech = true)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            EnrollmentCaptureOutcome(emptyList(), false, t.localizedMessage ?: "Yozib olishda xatolik.")
+        } finally {
+            SadoAgentBus.setAppMicBusy(false)
+            onRms(0f)
         }
     }
 
     fun stopListening() {
-        try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.cancel()
-            _isListening.value = false
-            _rmsLevel.value = 0f
-            SadoAgentBus.setRmsLevel(0f)
+        stopRequested = true
+        _isListening.value = false
+        _rmsLevel.value = 0f
+        SadoAgentBus.setRmsLevel(0f)
+        if (!_isTranscribing.value) {
             SadoAgentBus.setAppMicBusy(false)
-            SadoAgentBus.setOrbMode(
-                when {
-                    SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
-                    SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
-                    else -> AgentOrbMode.IDLE
-                }
-            )
-        } catch (t: Throwable) {
-            Log.w(TAG, "Error stopping recognizer", t)
         }
+        SadoAgentBus.setOrbMode(
+            when {
+                SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
+                SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
+                else -> AgentOrbMode.IDLE
+            }
+        )
+    }
+
+    fun cancelAllCapture() {
+        stopRequested = true
+        captureJob?.cancel()
+        captureJob = null
+        _isListening.value = false
+        _isTranscribing.value = false
+        _rmsLevel.value = 0f
+        SadoAgentBus.setRmsLevel(0f)
+        SadoAgentBus.setAppMicBusy(false)
     }
 
     fun speak(text: String) {
@@ -195,12 +261,7 @@ class SadoVoiceEngine(private val context: Context) {
     }
 
     fun release() {
-        try {
-            speechRecognizer?.destroy()
-            speechRecognizer = null
-            SadoTtsManager.stop()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error releasing voice engine", e)
-        }
+        cancelAllCapture()
+        SadoTtsManager.stop()
     }
 }

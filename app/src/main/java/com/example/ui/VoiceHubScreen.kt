@@ -1,6 +1,9 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
@@ -41,7 +44,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -50,7 +52,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.ClosedCaptionOff
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -109,6 +113,12 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+private tailrec fun Context?.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoiceHubScreen(
@@ -121,6 +131,7 @@ fun VoiceHubScreen(
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val isListening by viewModel.voiceEngine.isListening.collectAsStateWithLifecycle()
+    val isTranscribing by viewModel.voiceEngine.isTranscribing.collectAsStateWithLifecycle()
     val rmsLevel by viewModel.voiceEngine.rmsLevel.collectAsStateWithLifecycle()
     val partialTranscript by viewModel.voiceEngine.partialTranscript.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.voiceEngine.isSpeaking.collectAsStateWithLifecycle()
@@ -135,6 +146,7 @@ fun VoiceHubScreen(
     var typedCommand by remember { mutableStateOf("") }
     var showQuickOrbSheet by remember { mutableStateOf(false) }
     var showVoicePickerInSheet by remember { mutableStateOf(false) }
+    var showVoiceMatchSheet by remember { mutableStateOf(false) }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -142,6 +154,8 @@ fun VoiceHubScreen(
         if (granted) {
             SadoAgentBus.triggerGeminiReveal()
             viewModel.startVoiceCommandListening()
+        } else {
+            Toast.makeText(context, "Buyruq berish uchun mikrofon ruxsati kerak", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -171,10 +185,10 @@ fun VoiceHubScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Status Pills Row
+        // Creative Status Pills Row
         item {
             Row(
                 modifier = Modifier
@@ -182,6 +196,22 @@ fun VoiceHubScreen(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                StatusPill(
+                    text = when {
+                        prefs.onlyOwnerVoiceEnabled && prefs.hasEnrolledVoice -> "Voice Match faol"
+                        prefs.hasEnrolledVoice -> "Ovoz saqlangan"
+                        else -> "Mening ovozim"
+                    },
+                    active = prefs.onlyOwnerVoiceEnabled && prefs.hasEnrolledVoice,
+                    icon = Icons.Rounded.Fingerprint,
+                    onClick = { showVoiceMatchSheet = true }
+                )
+                StatusPill(
+                    text = if (prefs.geminiHdVoiceEnabled) "HD Ovoz ON" else "Oflayn TTS",
+                    active = prefs.geminiHdVoiceEnabled,
+                    icon = Icons.Rounded.HighQuality,
+                    onClick = { viewModel.setGeminiHdVoiceEnabled(!prefs.geminiHdVoiceEnabled) }
+                )
                 StatusPill(
                     text = if (wakeRunning) "«${prefs.wakeWord}» faol" else "Chaqiruvni yoqish",
                     active = wakeRunning,
@@ -214,7 +244,7 @@ fun VoiceHubScreen(
                 )
                 StatusPill(
                     text = when {
-                        accConnected -> "Reels & Ekran faol"
+                        accConnected -> "Reels & Lens faol"
                         accEnabledInSettings -> "Qayta ulash kerak"
                         else -> "Accessibility o'chiq"
                     },
@@ -253,35 +283,39 @@ fun VoiceHubScreen(
                         }
                     }
                 )
-                StatusPill(
-                    text = if (prefs.ttsEnabled) "Ovozli javob ON" else "Ovozli javob OFF",
-                    active = prefs.ttsEnabled,
-                    icon = if (prefs.ttsEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                    onClick = { viewModel.setTtsEnabled(!prefs.ttsEnabled) }
-                )
             }
         }
 
-        // Interactive Resonance Orb Card
+        // Futuristic Glassmorphic Resonance Stage Card
         item {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(28.dp),
-                tonalElevation = 2.dp,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(30.dp),
+                border = BorderStroke(
+                    width = 1.2.dp,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            Color(0xFF22D3EE).copy(alpha = if (isListening || isTranscribing) 0.72f else 0.34f),
+                            Color(0xFF6366F1).copy(alpha = 0.28f),
+                            Color(0xFFA855F7).copy(alpha = if (isSpeaking) 0.65f else 0.30f)
+                        )
+                    )
+                ),
+                tonalElevation = 4.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 22.dp, horizontal = 20.dp),
+                        .padding(vertical = 20.dp, horizontal = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     ResonanceOrb(
                         isListening = isListening,
-                        isProcessing = voiceState.isProcessing,
+                        isProcessing = voiceState.isProcessing || isTranscribing,
                         isSpeaking = isSpeaking,
                         isPaused = isVoicePaused,
-                        rmsLevel = rmsLevel,
+                        rmsLevel = if (isTranscribing) 0.38f else rmsLevel,
                         onClick = {
                             viewModel.voiceEngine.clearError()
                             if (isListening || isSpeaking) {
@@ -294,19 +328,8 @@ fun VoiceHubScreen(
                                     isUser = false,
                                     autoClearMs = 2200L
                                 )
-                            } else if (isVoicePaused) {
-                                SadoAgentBus.setVoicePaused(false)
-                                val hasPerm = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (hasPerm) {
-                                    SadoAgentBus.triggerGeminiReveal()
-                                    viewModel.startVoiceCommandListening()
-                                } else {
-                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
                             } else {
+                                SadoAgentBus.setVoicePaused(false)
                                 val hasPerm = ContextCompat.checkSelfPermission(
                                     context,
                                     Manifest.permission.RECORD_AUDIO
@@ -326,36 +349,45 @@ fun VoiceHubScreen(
                         }
                     )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     Text(
                         text = when {
                             isVoicePaused -> "Pauzada — davom ettirish uchun bosing"
-                            isListening -> "Tinglayapman... Pauza uchun bosing"
+                            isListening -> "Tinglayapman... Gapiring (pauza uchun bosing)"
+                            isTranscribing -> "O'zbekcha nutq aniqlanmoqda..."
                             voiceState.isProcessing -> "Sado AI bajarilmoqda..."
-                            isSpeaking -> "Javob o'qilmoqda (pauza uchun bosing)"
+                            isSpeaking -> "HD ovozda javob berilmoqda (pauza uchun bosing)"
                             else -> "Gapirish uchun bosing yoki «${prefs.wakeWord}» deng"
                         },
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
                         text = "Bosib turish: Tezkor AI menyu • ${prefs.aiVoiceProfile.titleUz}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
 
-                    if (partialTranscript.isNotBlank() && isListening) {
+                    if (partialTranscript.isNotBlank() && (isListening || isTranscribing)) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "“$partialTranscript”",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text(
+                                text = "“$partialTranscript”",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
                     }
 
                     if (speechError != null) {
@@ -363,7 +395,8 @@ fun VoiceHubScreen(
                         Text(
                             text = speechError.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center
                         )
                     }
 
@@ -371,7 +404,8 @@ fun VoiceHubScreen(
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(
                             onClick = { SadoTtsManager.openSystemTtsSettings(context) },
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.height(48.dp)
                         ) {
                             Text(ttsStatusHint.orEmpty(), style = MaterialTheme.typography.labelSmall)
                         }
@@ -388,8 +422,9 @@ fun VoiceHubScreen(
                     voiceState.errorMessage != null
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -400,7 +435,7 @@ fun VoiceHubScreen(
                             Text(
                                 text = "Siz: ${voiceState.lastUserPrompt}",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
 
@@ -451,7 +486,9 @@ fun VoiceHubScreen(
                                     }
                                     SadoAccessibilityService.openAccessibilitySettingsForSado(context)
                                 },
-                                modifier = Modifier.testTag("enable_accessibility_from_voice")
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("enable_accessibility_from_voice")
                             ) {
                                 Text(
                                     if (accEnabledInSettings && !accConnected) {
@@ -498,10 +535,10 @@ fun VoiceHubScreen(
                 onValueChange = { typedCommand = it },
                 placeholder = { Text("Yoki buyruqni yozing (masalan: YouTube och)") },
                 singleLine = true,
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(
@@ -541,7 +578,7 @@ fun VoiceHubScreen(
                 text = "Oxirgi buyruqlar tarixi",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(top = 6.dp)
+                modifier = Modifier.padding(top = 4.dp)
             )
         }
 
@@ -568,8 +605,8 @@ fun VoiceHubScreen(
                 if (state.data.isEmpty()) {
                     item {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(18.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -596,6 +633,13 @@ fun VoiceHubScreen(
         }
     }
 
+    if (showVoiceMatchSheet) {
+        VoiceMatchEnrollmentSheet(
+            viewModel = viewModel,
+            onDismiss = { showVoiceMatchSheet = false }
+        )
+    }
+
     if (showQuickOrbSheet) {
         ModalBottomSheet(
             onDismissRequest = { showQuickOrbSheet = false },
@@ -609,7 +653,7 @@ fun VoiceHubScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = if (showVoicePickerInSheet) "AI Ovozi Studiyasi" else "Sado AI Tezkor Menyu",
+                    text = if (showVoicePickerInSheet) "Gemini HD Ovoz Studiyasi" else "Sado AI Tezkor Menyu",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -621,7 +665,7 @@ fun VoiceHubScreen(
                     ) {
                         CreativeActionTile(
                             title = "Sozlamalar",
-                            subtitle = "Tizim va chaqiruv",
+                            subtitle = "Tizim va Voice ID",
                             icon = Icons.Rounded.Settings,
                             accent = Color(0xFF06B6D4),
                             modifier = Modifier.weight(1f),
@@ -631,16 +675,18 @@ fun VoiceHubScreen(
                             }
                         )
                         CreativeActionTile(
-                            title = "Ekranni tarjima",
-                            subtitle = "Ekran tahlili",
+                            title = "Lens Parda",
+                            subtitle = if (accConnected) "Ekranni joyida tarjima" else "Ekran AI bo'limi",
                             icon = Icons.Rounded.Translate,
                             accent = Color(0xFF6366F1),
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 showQuickOrbSheet = false
-                                val text = SadoAccessibilityService.instance?.captureCurrentScreenText().orEmpty()
-                                viewModel.openScreenTranslationFromOverlay(text)
-                                onNavigateToTab("copilot")
+                                if (accConnected) {
+                                    viewModel.launchExternalScreenLensFromApp(context.findHostActivity())
+                                } else {
+                                    onNavigateToTab("copilot")
+                                }
                             }
                         )
                     }
@@ -805,7 +851,7 @@ private fun ResonanceOrb(
         initialValue = 0.94f,
         targetValue = 1.06f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isListening) 600 else 1800, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = if (isListening) 550 else 1800, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulseScale"
@@ -815,7 +861,7 @@ private fun ResonanceOrb(
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (isProcessing || isListening) 2400 else 6000,
+                durationMillis = if (isProcessing || isListening || isSpeaking) 2100 else 5600,
                 easing = LinearEasing
             ),
             repeatMode = RepeatMode.Restart
@@ -827,19 +873,19 @@ private fun ResonanceOrb(
     val secondaryColor = MaterialTheme.colorScheme.secondary
     val activeFactor = when {
         isPaused -> 0.96f
-        isListening -> 1f + rmsLevel * 0.34f
+        isListening -> 1f + rmsLevel * 0.32f
         else -> pulse
     }
 
     val geminiEmerald = Color(0xFF10B981)
-    val geminiCyan = Color(0xFF06B6D4)
+    val geminiCyan = Color(0xFF22D3EE)
     val geminiIndigo = Color(0xFF6366F1)
     val geminiViolet = Color(0xFFA855F7)
     val pausedAmber = Color(0xFFF59E0B)
 
     Box(
         modifier = Modifier
-            .size(180.dp)
+            .size(188.dp)
             .clip(CircleShape)
             .combinedClickable(
                 onClick = onClick,
@@ -853,7 +899,6 @@ private fun ResonanceOrb(
             val center = Offset(size.width / 2f, size.height / 2f)
             val baseRadius = size.minDimension * 0.28f * activeFactor
 
-            // Outer ambient glow
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = if (isPaused) {
@@ -864,8 +909,8 @@ private fun ResonanceOrb(
                         )
                     } else {
                         listOf(
-                            geminiCyan.copy(alpha = if (isListening) 0.45f else 0.22f),
-                            geminiIndigo.copy(alpha = if (isListening) 0.22f else 0.08f),
+                            geminiCyan.copy(alpha = if (isListening || isSpeaking) 0.46f else 0.24f),
+                            geminiIndigo.copy(alpha = if (isListening || isSpeaking) 0.24f else 0.09f),
                             Color.Transparent
                         )
                     },
@@ -876,15 +921,14 @@ private fun ResonanceOrb(
                 center = center
             )
 
-            // 12 Radial voice-reactive equalizer spokes around the orb
             if (!isPaused) {
-                val spokeCount = 12
+                val spokeCount = 16
                 val innerSpokeRadius = baseRadius * 1.12f
                 for (i in 0 until spokeCount) {
                     val angleRad = ((i * (360f / spokeCount)) + sweepRotation * 0.35f) * (PI / 180.0)
-                    val harmonic = sin((i * 1.4f + sweepRotation * 0.05f).toDouble()).toFloat() * 0.5f + 0.5f
-                    val voiceBoost = if (isListening || isSpeaking) {
-                        (8.dp.toPx() + rmsLevel * 22.dp.toPx() * (0.65f + 0.35f * harmonic))
+                    val harmonic = sin((i * 1.4f + sweepRotation * 0.06f).toDouble()).toFloat() * 0.5f + 0.5f
+                    val voiceBoost = if (isListening || isSpeaking || isProcessing) {
+                        (8.dp.toPx() + rmsLevel * 22.dp.toPx() * (0.6f + 0.4f * harmonic))
                     } else {
                         4.dp.toPx() + 4.dp.toPx() * harmonic
                     }
@@ -892,29 +936,27 @@ private fun ResonanceOrb(
                     val cosA = cos(angleRad).toFloat()
                     val sinA = sin(angleRad).toFloat()
                     drawLine(
-                        color = if (i % 2 == 0) geminiCyan.copy(alpha = 0.78f) else geminiViolet.copy(alpha = 0.72f),
+                        color = if (i % 2 == 0) geminiCyan.copy(alpha = 0.8f) else geminiViolet.copy(alpha = 0.72f),
                         start = Offset(center.x + cosA * innerSpokeRadius, center.y + sinA * innerSpokeRadius),
                         end = Offset(center.x + cosA * outerSpokeRadius, center.y + sinA * outerSpokeRadius),
-                        strokeWidth = 3.dp.toPx(),
+                        strokeWidth = 2.8.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                 }
             }
 
-            // Voice-vibration shockwave ring
-            if (isListening || isSpeaking) {
+            if (isListening || isSpeaking || isProcessing) {
                 drawCircle(
-                    color = geminiCyan.copy(alpha = 0.26f + rmsLevel * 0.45f),
+                    color = geminiCyan.copy(alpha = 0.28f + rmsLevel * 0.45f),
                     radius = baseRadius * (1.35f + rmsLevel * 0.3f),
                     center = center,
                     style = Stroke(width = 2.dp.toPx())
                 )
             }
 
-            // Rotating Gemini sweep gradient halo ring
             if (isPaused) {
                 drawCircle(
-                    color = pausedAmber.copy(alpha = 0.75f),
+                    color = pausedAmber.copy(alpha = 0.78f),
                     radius = baseRadius * 1.12f,
                     center = center,
                     style = Stroke(width = 3.dp.toPx())
@@ -939,7 +981,6 @@ private fun ResonanceOrb(
                 }
             }
 
-            // Core glowing sphere
             drawCircle(
                 brush = Brush.linearGradient(
                     colors = if (isPaused) {
@@ -957,7 +998,7 @@ private fun ResonanceOrb(
             imageVector = when {
                 isPaused -> Icons.Rounded.Pause
                 isListening -> Icons.Rounded.Pause
-                isSpeaking -> Icons.Rounded.Pause
+                isSpeaking -> Icons.AutoMirrored.Rounded.VolumeUp
                 isProcessing -> Icons.Rounded.GraphicEq
                 else -> Icons.Rounded.Mic
             },
@@ -976,8 +1017,20 @@ private fun StatusPill(
     onClick: (() -> Unit)? = null
 ) {
     Surface(
-        color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+        color = if (active) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)
+        },
         shape = CircleShape,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (active) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+            }
+        ),
         modifier = if (onClick != null) {
             Modifier
                 .minimumInteractiveComponentSize()
@@ -988,20 +1041,20 @@ private fun StatusPill(
         }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(16.dp)
             )
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelLarge,
-                color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -1014,14 +1067,16 @@ private fun CommandLogRow(
     onDelete: () -> Unit
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.74f),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onReplay)
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+            modifier = Modifier.padding(start = 15.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {

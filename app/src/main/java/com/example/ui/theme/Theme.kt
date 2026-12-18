@@ -29,10 +29,10 @@ private val SadoDarkColorScheme = darkColorScheme(
     onSecondary = ObsidianBg,
     secondaryContainer = EmeraldContainer,
     onSecondaryContainer = EmeraldTeal,
-    tertiary = WarmAmber,
-    onTertiary = ObsidianBg,
-    tertiaryContainer = WarmAmberContainer,
-    onTertiaryContainer = WarmAmber,
+    tertiary = AuroraViolet,
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFF2E164A),
+    onTertiaryContainer = Color(0xFFE9D5FF),
     background = ObsidianBg,
     onBackground = TextPrimaryDark,
     surface = ObsidianSurface,
@@ -44,7 +44,7 @@ private val SadoDarkColorScheme = darkColorScheme(
     surfaceContainer = ObsidianSurfaceElevated,
     surfaceContainerHigh = ObsidianSurfaceHigh,
     outline = ObsidianOutline,
-    outlineVariant = Color(0xFF1D2842),
+    outlineVariant = Color(0xFF1E2B4D),
     error = RoseAlert,
     onError = Color.White,
     errorContainer = RoseAlertContainer,
@@ -60,10 +60,10 @@ private val SadoLightColorScheme = lightColorScheme(
     onSecondary = Color.White,
     secondaryContainer = LightEmeraldContainer,
     onSecondaryContainer = Color(0xFF065F46),
-    tertiary = Color(0xFFD97706),
+    tertiary = Color(0xFF7C3AED),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFEF3C7),
-    onTertiaryContainer = Color(0xFF92400E),
+    tertiaryContainer = Color(0xFFEDE9FE),
+    onTertiaryContainer = Color(0xFF5B21B6),
     background = LightBg,
     onBackground = TextPrimaryLight,
     surface = LightSurface,
@@ -83,10 +83,10 @@ private val SadoLightColorScheme = lightColorScheme(
 )
 
 val SadoShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(30.dp)
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(26.dp),
+    extraLarge = RoundedCornerShape(32.dp)
 )
 
 @Composable

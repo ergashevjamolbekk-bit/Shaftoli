@@ -17,6 +17,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -28,15 +31,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -61,6 +69,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -150,10 +160,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Step 1: Configure Firebase App Check with launch intent before any UI or ViewModels
         configureAppCheck(this, intent)
 
-        // Restore floating orb visibility whenever user explicitly opens the app
         SadoAgentBus.setOrbTemporarilyHidden(false)
         SadoAgentBus.setVoicePaused(false)
 
@@ -317,10 +325,17 @@ private fun SadoMainShell(
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val geminiRevealEventId by SadoAgentBus.geminiRevealEventId.collectAsStateWithLifecycle()
     val isListening by viewModel.voiceEngine.isListening.collectAsStateWithLifecycle()
+    val isTranscribing by viewModel.voiceEngine.isTranscribing.collectAsStateWithLifecycle()
     val rmsLevel by viewModel.voiceEngine.rmsLevel.collectAsStateWithLifecycle()
     val liveSubtitle by SadoAgentBus.liveSubtitle.collectAsStateWithLifecycle()
     val accConnected by SadoAccessibilityService.isConnected.collectAsStateWithLifecycle()
     val orbTemporarilyHidden by SadoAgentBus.orbTemporarilyHidden.collectAsStateWithLifecycle()
+
+    val isDarkSurface = when (prefs.themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
 
     val revealScale = remember { Animatable(1f) }
 
@@ -419,52 +434,156 @@ private fun SadoMainShell(
     ) {
         val useRail = maxWidth >= 600.dp
 
+        // Subtle cosmic ambient aura mesh behind entire Scaffold
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            drawRect(color = if (isDarkSurface) Color(0xFF050814) else Color(0xFFF1F6FC))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF06B6D4).copy(alpha = if (isDarkSurface) 0.14f else 0.08f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.18f, h * 0.12f),
+                    radius = w * 0.72f
+                ),
+                radius = w * 0.72f,
+                center = Offset(w * 0.18f, h * 0.12f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF6366F1).copy(alpha = if (isDarkSurface) 0.14f else 0.07f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.88f, h * 0.28f),
+                    radius = w * 0.65f
+                ),
+                radius = w * 0.65f,
+                center = Offset(w * 0.88f, h * 0.28f)
+            )
+        }
+
         Scaffold(
+            containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 TopAppBar(
                     title = {
-                        Text(
-                            text = when (currentRoute) {
-                                "planner" -> "Kunlik Reja AI"
-                                "copilot" -> "Ekran va Xabar AI"
-                                "controls" -> "Tizim Boshqaruvi"
-                                else -> "Sado AI"
-                            },
-                            style = MaterialTheme.typography.headlineSmall
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(6.dp).size(16.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = when (currentRoute) {
+                                        "planner" -> "Kunlik Reja AI"
+                                        "copilot" -> "Sado Lens & Ekran AI"
+                                        "controls" -> "Ovoz va Boshqaruv"
+                                        else -> "Sado AI"
+                                    },
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (prefs.geminiHdVoiceEnabled) {
+                                        "Gemini HD • ${prefs.aiVoiceProfile.geminiVoiceName}"
+                                    } else {
+                                        "Oflayn Ovoz • Tizim TTS"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        if (prefs.onlyOwnerVoiceEnabled && prefs.hasEnrolledVoice) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)),
+                                modifier = Modifier.padding(end = 12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shield,
+                                        contentDescription = "Voice Match faol",
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Voice ID",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                        }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
+                        containerColor = Color.Transparent,
                         titleContentColor = MaterialTheme.colorScheme.onBackground
                     )
                 )
             },
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.32f)
+                        ),
+                        tonalElevation = 4.dp
                     ) {
-                        SADO_TABS.forEach { tab ->
-                            val selected = currentRoute == tab.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = {
-                                    navController.navigate(tab.route) {
-                                        popUpTo("voice") { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.testTag("nav_tab_${tab.route}")
-                            )
+                        NavigationBar(
+                            containerColor = Color.Transparent
+                        ) {
+                            SADO_TABS.forEach { tab ->
+                                val selected = currentRoute == tab.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        navController.navigate(tab.route) {
+                                            popUpTo("voice") { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = { Text(tab.label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                    ),
+                                    modifier = Modifier.testTag("nav_tab_${tab.route}")
+                                )
+                            }
                         }
                     }
                 }
@@ -478,7 +597,7 @@ private fun SadoMainShell(
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (useRail) {
                         NavigationRail(
-                            containerColor = MaterialTheme.colorScheme.surface
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
                         ) {
                             SADO_TABS.forEach { tab ->
                                 val selected = currentRoute == tab.route
@@ -547,10 +666,10 @@ private fun SadoMainShell(
                     if (sub != null) {
                         val accent = if (sub.isUser) Color(0xFF06B6D4) else Color(0xFF10B981)
                         Surface(
-                            color = Color(0xEC0B1221),
-                            shape = RoundedCornerShape(18.dp),
+                            color = Color(0xEE0B1221),
+                            shape = RoundedCornerShape(20.dp),
                             border = BorderStroke(1.2.dp, accent.copy(alpha = 0.85f)),
-                            shadowElevation = 8.dp,
+                            shadowElevation = 10.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -579,8 +698,8 @@ private fun SadoMainShell(
 
         GeminiOpeningAuraOverlay(
             triggerId = geminiRevealEventId,
-            isListening = isListening,
-            rmsLevel = rmsLevel
+            isListening = isListening || isTranscribing,
+            rmsLevel = if (isTranscribing) 0.42f else rmsLevel
         )
     }
 }

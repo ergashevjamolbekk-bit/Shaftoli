@@ -73,6 +73,8 @@ class SadoFloatingOrbManager(private val context: Context) {
 
     private var orbitMenuContainer: FrameLayout? = null
     private var voiceStudioContainer: FrameLayout? = null
+    private val screenLensOverlay by lazy { SadoScreenLensOverlay(context, scope) }
+    private var lastHandledLensEventId = SadoAgentBus.screenLensTranslateEventId.value
 
     private var observerJob: Job? = null
     private var currentPrefs = com.example.core.SadoPreferences()
@@ -85,7 +87,16 @@ class SadoFloatingOrbManager(private val context: Context) {
                 settingsDataStore.preferencesFlow.collectLatest { prefs ->
                     currentPrefs = prefs
                     SadoAgentBus.setLiveSubtitlesEnabled(prefs.liveSubtitlesEnabled)
-                    SadoTtsManager.updateVoicePreferences(prefs.aiVoiceProfile, prefs.ttsLocaleTag)
+                    SadoAgentBus.updateOwnerVoiceConfig(
+                        onlyOwner = prefs.onlyOwnerVoiceEnabled,
+                        embedding = prefs.ownerVoiceEmbedding,
+                        threshold = prefs.ownerVoiceThreshold
+                    )
+                    SadoTtsManager.updateVoicePreferences(
+                        profile = prefs.aiVoiceProfile,
+                        localeTag = prefs.ttsLocaleTag,
+                        geminiHdVoice = prefs.geminiHdVoiceEnabled
+                    )
                 }
             }
             launch {
@@ -107,6 +118,14 @@ class SadoFloatingOrbManager(private val context: Context) {
                 }
             }
             launch {
+                SadoAgentBus.screenLensTranslateEventId.collectLatest { eventId ->
+                    if (eventId > 0L && eventId != lastHandledLensEventId) {
+                        lastHandledLensEventId = eventId
+                        launchScreenLensOverlay()
+                    }
+                }
+            }
+            launch {
                 combine(
                     SadoAgentBus.liveSubtitle,
                     SadoAgentBus.liveSubtitlesEnabled,
@@ -117,6 +136,14 @@ class SadoFloatingOrbManager(private val context: Context) {
                     updateSubtitleOverlay(subtitle)
                 }
             }
+        }
+    }
+
+    private fun launchScreenLensOverlay() {
+        dismissOrbitMenu()
+        dismissVoiceStudio()
+        screenLensOverlay.startScreenLensTranslation { hide ->
+            SadoAgentBus.setOrbTemporarilyHidden(hide)
         }
     }
 
@@ -329,8 +356,7 @@ class SadoFloatingOrbManager(private val context: Context) {
                     colorHex = Color.parseColor("#6366F1"),
                     onClick = {
                         dismissOrbitMenu()
-                        val screenText = SadoAccessibilityService.instance?.captureCurrentScreenText().orEmpty()
-                        openMainApp(navTarget = "copilot", translateText = screenText)
+                        launchScreenLensOverlay()
                     }
                 ),
                 OrbitAction(
@@ -535,13 +561,13 @@ class SadoFloatingOrbManager(private val context: Context) {
             }
 
             val titleTv = TextView(context).apply {
-                text = "AI Ovozi Studiyasi"
+                text = "Gemini HD Ovoz Studiyasi"
                 setTextColor(Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
                 setTypeface(typeface, Typeface.BOLD)
             }
             val subTv = TextView(context).apply {
-                text = "Ohangni tanlang — Sado AI darhol sinab gapiradi"
+                text = "Tiniq tabiiy o'zbek ovozini tanlang — darhol sinab gapiradi"
                 setTextColor(Color.parseColor("#94A3B8"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             }
@@ -586,7 +612,12 @@ class SadoFloatingOrbManager(private val context: Context) {
                         currentPrefs = currentPrefs.copy(aiVoiceProfile = profile)
                         scope.launch { settingsDataStore.setAiVoiceProfile(profile) }
                         refreshStudioSelection()
-                        SadoTtsManager.speakSample(context, profile, currentPrefs.ttsLocaleTag)
+                        SadoTtsManager.speakSample(
+                            context = context,
+                            profile = profile,
+                            localeTag = currentPrefs.ttsLocaleTag,
+                            geminiHdVoice = currentPrefs.geminiHdVoiceEnabled
+                        )
                     }
                 }
                 profileButtons.add(profile to btn)
@@ -629,7 +660,12 @@ class SadoFloatingOrbManager(private val context: Context) {
                         currentPrefs = currentPrefs.copy(ttsLocaleTag = opt.tag)
                         scope.launch { settingsDataStore.setTtsLocaleTag(opt.tag) }
                         refreshStudioSelection()
-                        SadoTtsManager.speakSample(context, currentPrefs.aiVoiceProfile, opt.tag)
+                        SadoTtsManager.speakSample(
+                            context = context,
+                            profile = currentPrefs.aiVoiceProfile,
+                            localeTag = opt.tag,
+                            geminiHdVoice = currentPrefs.geminiHdVoiceEnabled
+                        )
                     }
                 }
                 localeButtons.add(opt to chip)
@@ -870,6 +906,7 @@ class SadoFloatingOrbManager(private val context: Context) {
     }
 
     private fun detachViewsOnly() {
+        screenLensOverlay.dismiss()
         dismissOrbitMenu()
         dismissVoiceStudio()
         removeSubtitleView()

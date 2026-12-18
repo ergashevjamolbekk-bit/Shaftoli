@@ -1,6 +1,7 @@
 package com.example.ai
 
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.util.Log
 import com.example.data.DailyPlanItem
 import com.example.data.PlanCategory
@@ -56,6 +57,35 @@ data class DailyPlanResponse(
     val tasks: List<DailyPlanItem>
 )
 
+data class ScreenTextBlock(
+    val id: Int,
+    val text: String,
+    val bounds: Rect
+)
+
+data class LensTranslationPatch(
+    val id: Int,
+    val originalText: String,
+    val uzbekText: String,
+    val leftRatio: Float,
+    val topRatio: Float,
+    val rightRatio: Float,
+    val bottomRatio: Float,
+    val bgHex: String = "#0B1222",
+    val textHex: String = "#F8FAFC"
+)
+
+data class AudioCommandResult(
+    val transcript: String,
+    val intent: ParsedDeviceIntent
+)
+
+data class WakeAudioDetection(
+    val wakeDetected: Boolean,
+    val transcript: String,
+    val commandText: String
+)
+
 class SadoAiService {
 
     private val commandSchema = Schema.obj(
@@ -101,6 +131,94 @@ class SadoAiService {
         optionalProperties = listOf("target", "messageBody", "numericValue")
     )
 
+    private val audioCommandSchema = Schema.obj(
+        properties = mapOf(
+            "transcript" to Schema.string(description = "Exact verbatim transcription of what the user said in Uzbek/Russian/English"),
+            "actionType" to Schema.enumeration(
+                values = listOf(
+                    "OPEN_APP",
+                    "CALL_CONTACT",
+                    "SEND_MESSAGE",
+                    "REELS_NEXT",
+                    "REELS_PREVIOUS",
+                    "SCROLL_DOWN",
+                    "SCROLL_UP",
+                    "NAV_BACK",
+                    "NAV_HOME",
+                    "NAV_RECENTS",
+                    "OPEN_NOTIFICATIONS",
+                    "LOCK_SCREEN",
+                    "VOLUME_UP",
+                    "VOLUME_DOWN",
+                    "VOLUME_MUTE",
+                    "VOLUME_UNMUTE",
+                    "VOLUME_SET",
+                    "FLASHLIGHT_ON",
+                    "FLASHLIGHT_OFF",
+                    "AIRPLANE_MODE",
+                    "WIFI_SETTINGS",
+                    "BLUETOOTH_SETTINGS",
+                    "DISPLAY_BRIGHTNESS",
+                    "DND_ON",
+                    "DND_OFF",
+                    "CREATE_PLAN",
+                    "ANALYZE_SCREEN",
+                    "AI_CHAT"
+                ),
+                description = "Action matching the spoken command"
+            ),
+            "target" to Schema.string(description = "App name, contact name/number, or goal topic"),
+            "messageBody" to Schema.string(description = "Message body if applicable"),
+            "numericValue" to Schema.integer(description = "Volume percentage 0..100 or -1"),
+            "uzbekReply" to Schema.string(description = "Short, natural, friendly Uzbek reply (1-2 crisp sentences)")
+        ),
+        optionalProperties = listOf("target", "messageBody", "numericValue")
+    )
+
+    private val wakeAudioSchema = Schema.obj(
+        properties = mapOf(
+            "wakeDetected" to Schema.boolean(description = "True if the speaker clearly said the wake word (or phonetic close match like 'Sado', 'Sado AI', 'Salom Sado')"),
+            "transcript" to Schema.string(description = "Verbatim transcription of the short audio clip"),
+            "commandText" to Schema.string(description = "Remaining command spoken after the wake word, or empty string if only wake word was spoken")
+        ),
+        optionalProperties = listOf("commandText")
+    )
+
+    private val blockTranslationSchema = Schema.obj(
+        properties = mapOf(
+            "items" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "id" to Schema.integer(description = "Original block ID"),
+                        "uzbekText" to Schema.string(description = "Concise natural Uzbek translation keeping length proportional to original")
+                    )
+                ),
+                description = "Translated UI text blocks matching input IDs"
+            )
+        )
+    )
+
+    private val visionLensSchema = Schema.obj(
+        properties = mapOf(
+            "patches" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "originalText" to Schema.string(description = "Visible non-Uzbek or source text on screen"),
+                        "uzbekText" to Schema.string(description = "Natural concise Uzbek translation"),
+                        "ymin" to Schema.integer(description = "Top edge 0..1000"),
+                        "xmin" to Schema.integer(description = "Left edge 0..1000"),
+                        "ymax" to Schema.integer(description = "Bottom edge 0..1000"),
+                        "xmax" to Schema.integer(description = "Right edge 0..1000"),
+                        "bgHex" to Schema.string(description = "Approximate background hex color behind text like #0F172A or #FFFFFF"),
+                        "textHex" to Schema.string(description = "Contrasting readable text hex color like #FFFFFF or #0F172A")
+                    ),
+                    optionalProperties = listOf("bgHex", "textHex")
+                ),
+                description = "Detected text regions on screen translated to Uzbek"
+            )
+        )
+    )
+
     private val planSchema = Schema.obj(
         properties = mapOf(
             "agentSummary" to Schema.string(description = "Short encouraging Uzbek summary of today's plan"),
@@ -125,20 +243,19 @@ class SadoAiService {
         text(
             """
             Siz 'Sado AI' — o'zbek tilini mukammal tushunadigan tezkor Android ovozli yordamchisi va telefon boshqaruvchisisiz.
-            Foydalanuvchi o'zbek tilida (lotin, kirill yoki aralash shevada) buyruq bersa, uni darhol aniq JSON actionType ga ajrating:
-            - Biror ilovani ochish ("telegramni och", "instagramga kir", "youtube och"): OPEN_APP, target="Telegram" / "Instagram" / "YouTube"
+            Foydalanuvchi o'zbek tilida (lotin, kirill yoki aralash shevada) gapirsa yoki yozsa, uni darhol aniq JSON actionType ga ajrating:
+            - Ilovani ochish ("telegramni och", "instagramga kir", "youtube och"): OPEN_APP, target="Telegram" / "Instagram" / "YouTube"
             - Qo'ng'iroq qilish ("akamga qo'ng'iroq qil", "90 123 45 67 ga tel qil"): CALL_CONTACT, target="akam" / "901234567"
             - Xabar yuborish ("onamga salom deb xabar yoz"): SEND_MESSAGE, target="onam", messageBody="Assalomu alaykum, yaxshimisiz?"
             - Reels/TikTok/Shorts o'tkazish ("reelsni o'tkaz", "keyingisi", "pastga sur"): REELS_NEXT; ("oldingi reels", "orqaga qaytar"): REELS_PREVIOUS
             - Ovoz boshqaruvi ("ovozni pasaytir", "kamaytir"): VOLUME_DOWN; ("balandlat", "ko'tar"): VOLUME_UP; ("ovozni o'chir"): VOLUME_MUTE; ("ovozni 40 foiz qil"): VOLUME_SET, numericValue=40
-            - Samalyot rejimi ("samalyot rejimini yoq", "aviarejim"): AIRPLANE_MODE
-            - Wi-Fi ("vayfay", "internet sozlamasi"): WIFI_SETTINGS; Bluetooth: BLUETOOTH_SETTINGS; Yorug'lik: DISPLAY_BRIGHTNESS
+            - Samalyot rejimi: AIRPLANE_MODE; Wi-Fi: WIFI_SETTINGS; Bluetooth: BLUETOOTH_SETTINGS; Yorug'lik: DISPLAY_BRIGHTNESS
             - Chiroq ("chiroqni yoq", "fonar"): FLASHLIGHT_ON / FLASHLIGHT_OFF
             - Bezovta qilmang: DND_ON / DND_OFF
             - Tizim tugmalari ("orqaga qayt"): NAV_BACK; ("bosh ekran"): NAV_HOME; ("ekranni qulfla"): LOCK_SCREEN; ("bildirishnomalar"): OPEN_NOTIFICATIONS
-            - Kunlik reja tuzish ("bugun uchun reja tuz", "ertaga dars va sport reja qil"): CREATE_PLAN, target=foydalanuvchi matni
-            - Ekranni tahlil/tarjima qilish ("ekranni tarjima qil", "ekranni o'qi"): ANALYZE_SCREEN
-            - Umumiy savol yoki suhbat bo'lsa: AI_CHAT va uzbekReply da juda qisqa, aniq o'zbekcha javob bering.
+            - Kunlik reja tuzish ("bugun uchun reja tuz"): CREATE_PLAN, target=foydalanuvchi matni
+            - Ekranni tahlil/tarjima qilish ("ekranni tarjima qil"): ANALYZE_SCREEN
+            - Umumiy savol yoki suhbat bo'lsa: AI_CHAT va uzbekReply da juda qisqa, tabiiy o'zbekcha (lotin) javob bering.
             """.trimIndent()
         )
     }
@@ -148,12 +265,11 @@ class SadoAiService {
             """
             Siz 'Sado AI' — o'zbek tilida mukammal muloqot qiladigan intellektual shaxsiy AI agent va yordamchisiz.
             Javoblaringizni har doim aniq, tabiiy, zamonaviy o'zbek (lotin) tilida, lo'nda va amaliy foydali qilib bering.
-            Keraksiz kirish so'zlarisiz to'g'ridan-to'g'ri foydali javob yozing.
+            Ovozda o'qishga qulay bo'lishi uchun ortiqcha belgilarsiz, ravon gapiring.
             """.trimIndent()
         )
     }
 
-    // Ultra-fast command classifier: primary gemini-3.5-flash-lite (MINIMAL) -> fallback gemini-4-hydrogen (LOW)
     private val fastCommandPrimary by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
@@ -180,7 +296,104 @@ class SadoAiService {
         )
     }
 
-    // General reasoning & multimodal: primary gemini-4-hydrogen (LOW) -> fallback gemini-3.5-flash-lite (MINIMAL)
+    private val audioCommandPrimary by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = audioCommandSchema
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            },
+            systemInstruction = fastCommandSystemPrompt
+        )
+    }
+
+    private val audioCommandFallback by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = audioCommandSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+            },
+            systemInstruction = fastCommandSystemPrompt
+        )
+    }
+
+    private val wakeAudioPrimary by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = wakeAudioSchema
+                maxOutputTokens = 1024
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            }
+        )
+    }
+
+    private val wakeAudioFallback by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = wakeAudioSchema
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+            }
+        )
+    }
+
+    private val blockTranslatePrimary by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = blockTranslationSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            }
+        )
+    }
+
+    private val blockTranslateFallback by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = blockTranslationSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+            }
+        )
+    }
+
+    private val visionLensPrimary by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = visionLensSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+            }
+        )
+    }
+
+    private val visionLensFallback by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = visionLensSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            }
+        )
+    }
+
     private val generalPrimary by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-4-hydrogen",
@@ -201,7 +414,6 @@ class SadoAiService {
         )
     }
 
-    // Daily planner structured JSON: primary gemini-4-hydrogen (LOW) -> fallback gemini-3.5-flash-lite (MINIMAL)
     private val plannerPrimary by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-4-hydrogen",
@@ -264,6 +476,155 @@ class SadoAiService {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
+    suspend fun transcribeAndParseVoiceAudio(wavBytes: ByteArray): AudioCommandResult {
+        val prompt = content {
+            inlineData(wavBytes, "audio/wav")
+            text(
+                "Ushbu audioda foydalanuvchi o'zbek tilida (yoki rus/ingliz aralash) gapirdi. " +
+                    "1) Aytilgan gapni aniq lotin yozuvida transcript maydoniga yozing (agar hech qanday tushunarli nutq bo'lmasa bo'sh qoldiring). " +
+                    "2) Buyruq turini (actionType) va qisqa tabiiy o'zbekcha javobni (uzbekReply) qaytaring."
+            )
+        }
+
+        val jsonString = runWithFallback(audioCommandPrimary, audioCommandFallback) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { buffer.append(it) }
+            }
+            buffer.toString()
+        }
+        if (jsonString.isBlank()) {
+            throw IllegalStateException("Audio tahlili bo'sh javob qaytardi.")
+        }
+        val json = JSONObject(jsonString)
+        val transcript = json.optString("transcript", "").trim()
+        val fastLocal = if (transcript.isNotBlank()) tryParseFastLocalUzbekCommand(transcript) else null
+        val intent = fastLocal ?: ParsedDeviceIntent(
+            actionType = json.optString("actionType", "AI_CHAT"),
+            target = json.optString("target", ""),
+            messageBody = json.optString("messageBody", ""),
+            numericValue = json.optInt("numericValue", -1),
+            uzbekReply = json.optString("uzbekReply", "Buyruq bajarildi.")
+        )
+        return AudioCommandResult(transcript = transcript, intent = intent)
+    }
+
+    suspend fun detectWakeAndCommandInAudio(
+        wavBytes: ByteArray,
+        wakeWord: String
+    ): WakeAudioDetection {
+        val prompt = content {
+            inlineData(wavBytes, "audio/wav")
+            text(
+                "Check if the speaker in this audio said the wake word '$wakeWord' (or 'Sado', 'Sado AI', 'Salom Sado'). " +
+                    "Transcribe what was spoken in Uzbek/Latin and extract any command spoken after the wake word."
+            )
+        }
+        val jsonString = runWithFallback(wakeAudioPrimary, wakeAudioFallback) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { buffer.append(it) }
+            }
+            buffer.toString()
+        }
+        if (jsonString.isBlank()) {
+            return WakeAudioDetection(wakeDetected = false, transcript = "", commandText = "")
+        }
+        val json = JSONObject(jsonString)
+        val transcript = json.optString("transcript", "").trim()
+        val normalized = transcript.lowercase()
+            .replace("o‘", "o'")
+            .replace("oʻ", "o'")
+        val heuristicWake = normalized.contains(wakeWord.lowercase()) || normalized.contains("sado")
+        return WakeAudioDetection(
+            wakeDetected = json.optBoolean("wakeDetected", false) || heuristicWake,
+            transcript = transcript,
+            commandText = json.optString("commandText", "").trim()
+        )
+    }
+
+    suspend fun translateScreenBlocks(blocks: List<ScreenTextBlock>): Map<Int, String> {
+        if (blocks.isEmpty()) return emptyMap()
+        val payload = blocks.take(48).joinToString("\n") { b ->
+            "[${b.id}] ${b.text.replace("\n", " ").take(240)}"
+        }
+        val prompt = """
+            Quyidagi Android ekrandagi matn bloklarini tabiiy, lo'nda o'zbek (lotin) tiliga tarjima qiling.
+            Agar blok allaqachon tushunarli o'zbek tilida, faqat raqam/soat/belgi bo'lsa, asl holicha yoki qisqa tarjimasini qoldiring.
+            Har bir id uchun mos uzbekText qaytaring.
+            Bloklar:
+            $payload
+        """.trimIndent()
+
+        val jsonString = runWithFallback(blockTranslatePrimary, blockTranslateFallback) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { buffer.append(it) }
+            }
+            buffer.toString()
+        }
+        if (jsonString.isBlank()) return emptyMap()
+        val json = JSONObject(jsonString)
+        val arr = json.optJSONArray("items") ?: return emptyMap()
+        val out = LinkedHashMap<Int, String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optInt("id", -1)
+            val txt = obj.optString("uzbekText", "").trim()
+            if (id >= 0 && txt.isNotBlank()) {
+                out[id] = txt
+            }
+        }
+        return out
+    }
+
+    suspend fun translateScreenImageWithBoxes(screenshot: Bitmap): List<LensTranslationPatch> {
+        val prompt = content {
+            image(screenshot)
+            text(
+                "Act like Google Lens screen translator into Uzbek (Latin script). " +
+                    "Detect all visible text blocks, headings, captions, buttons, or chat messages in this screenshot " +
+                    "and translate them cleanly into natural concise Uzbek. " +
+                    "Return normalized coordinates ymin, xmin, ymax, xmax on a 0..1000 scale, plus approximate bgHex and contrasting textHex."
+            )
+        }
+        val jsonString = runWithFallback(visionLensPrimary, visionLensFallback) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { buffer.append(it) }
+            }
+            buffer.toString()
+        }
+        if (jsonString.isBlank()) return emptyList()
+        val json = JSONObject(jsonString)
+        val arr = json.optJSONArray("patches") ?: return emptyList()
+        val patches = ArrayList<LensTranslationPatch>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val uzbek = obj.optString("uzbekText", "").trim()
+            val orig = obj.optString("originalText", "").trim()
+            if (uzbek.isBlank()) continue
+            val ymin = (obj.optInt("ymin", 0) / 1000f).coerceIn(0f, 0.98f)
+            val xmin = (obj.optInt("xmin", 0) / 1000f).coerceIn(0f, 0.98f)
+            val ymax = (obj.optInt("ymax", 100) / 1000f).coerceIn(ymin + 0.02f, 1f)
+            val xmax = (obj.optInt("xmax", 200) / 1000f).coerceIn(xmin + 0.04f, 1f)
+            patches.add(
+                LensTranslationPatch(
+                    id = i,
+                    originalText = orig,
+                    uzbekText = uzbek,
+                    leftRatio = xmin,
+                    topRatio = ymin,
+                    rightRatio = xmax,
+                    bottomRatio = ymax,
+                    bgHex = obj.optString("bgHex", "#0F172A").ifBlank { "#0F172A" },
+                    textHex = obj.optString("textHex", "#F8FAFC").ifBlank { "#F8FAFC" }
+                )
+            )
+        }
+        return patches
+    }
+
     suspend fun parseUzbekVoiceCommand(utterance: String): ParsedDeviceIntent {
         tryParseFastLocalUzbekCommand(utterance)?.let { fastMatch ->
             return fastMatch
@@ -301,7 +662,6 @@ class SadoAiService {
             .replace("gʻ", "g'")
         if (text.isBlank()) return null
 
-        // Reels / TikTok / Shorts swipe
         if (text.contains("reels") || text.contains("rils") || text.contains("shorts") ||
             text == "keyingisi" || text == "keyingi video" || text == "oldingisi"
         ) {
@@ -312,7 +672,6 @@ class SadoAiService {
             }
         }
 
-        // Scroll
         if (text.contains("pastga sur") || text == "pastga") {
             return ParsedDeviceIntent("SCROLL_DOWN", uzbekReply = "Sahifa pastga surildi.")
         }
@@ -320,7 +679,6 @@ class SadoAiService {
             return ParsedDeviceIntent("SCROLL_UP", uzbekReply = "Sahifa yuqoriga surildi.")
         }
 
-        // Volume commands
         if (text.contains("ovoz") || text.contains("tovush")) {
             val percentMatch = Regex("(\\d{1,3})\\s*(%|foiz)?").find(text)
             if (percentMatch != null && (text.contains("qil") || text.contains("o'rnat") || text.contains("%") || text.contains("foiz"))) {
@@ -341,7 +699,6 @@ class SadoAiService {
             }
         }
 
-        // Flashlight
         if (text.contains("chiroq") || text.contains("fonar")) {
             return if (text.contains("o'chir") || text.contains("ochir")) {
                 ParsedDeviceIntent("FLASHLIGHT_OFF", uzbekReply = "Chiroq o'chirildi.")
@@ -350,7 +707,6 @@ class SadoAiService {
             }
         }
 
-        // Connectivity & System panels
         if (text.contains("samalyot") || text.contains("samolyot") || text.contains("aviarejim")) {
             return ParsedDeviceIntent("AIRPLANE_MODE", uzbekReply = "Samalyot rejimi ochildi.")
         }
@@ -371,7 +727,6 @@ class SadoAiService {
             }
         }
 
-        // Navigation
         if (text == "orqaga" || text == "orqaga qayt") {
             return ParsedDeviceIntent("NAV_BACK", uzbekReply = "Orqaga qaytildi.")
         }
@@ -385,15 +740,13 @@ class SadoAiService {
             return ParsedDeviceIntent("LOCK_SCREEN", uzbekReply = "Ekran qulflandi.")
         }
 
-        // Screen analysis & daily planner triggers
         if (text.contains("ekranni tarjima") || text.contains("ekranni o'qi") || text.contains("ekranni tahlil")) {
-            return ParsedDeviceIntent("ANALYZE_SCREEN", uzbekReply = "Ekran tahlil qilinmoqda.")
+            return ParsedDeviceIntent("ANALYZE_SCREEN", uzbekReply = "Ekran tarjima qilinmoqda.")
         }
         if (text.contains("reja tuz") || text.contains("kunlik reja")) {
             return ParsedDeviceIntent("CREATE_PLAN", target = raw, uzbekReply = "Kunlik reja tuzilmoqda.")
         }
 
-        // Simple app launch: "<app> och" / "<app>ga kir"
         val openMatch = Regex("^([a-z0-9\\s'_-]{2,28}?)\\s*(?:ni|ga)?\\s*(?:och|oching|kir|kiring)$").find(text)
         if (openMatch != null) {
             val appName = openMatch.groupValues[1].trim()
