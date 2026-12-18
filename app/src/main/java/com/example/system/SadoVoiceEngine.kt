@@ -46,41 +46,45 @@ class SadoVoiceEngine(private val context: Context) {
     private fun initTts() {
         try {
             textToSpeech = TextToSpeech(context.applicationContext) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    val uzLocale = Locale.forLanguageTag("uz-UZ")
-                    val result = textToSpeech?.setLanguage(uzLocale)
-                    if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        textToSpeech?.setLanguage(Locale.getDefault())
-                    }
-                    textToSpeech?.setSpeechRate(1.04f)
-                    textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {
-                            _isSpeaking.value = true
-                            SadoAgentBus.setOrbMode(AgentOrbMode.SPEAKING)
+                try {
+                    if (status == TextToSpeech.SUCCESS) {
+                        val uzLocale = Locale.forLanguageTag("uz-UZ")
+                        val result = textToSpeech?.setLanguage(uzLocale)
+                        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            textToSpeech?.setLanguage(Locale.getDefault())
                         }
+                        textToSpeech?.setSpeechRate(1.04f)
+                        textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                _isSpeaking.value = true
+                                SadoAgentBus.setOrbMode(AgentOrbMode.SPEAKING)
+                            }
 
-                        override fun onDone(utteranceId: String?) {
-                            _isSpeaking.value = false
-                            if (!SadoAgentBus.appMicBusy.value) {
+                            override fun onDone(utteranceId: String?) {
+                                _isSpeaking.value = false
+                                if (!SadoAgentBus.appMicBusy.value) {
+                                    SadoAgentBus.setOrbMode(
+                                        if (SadoWakeService.isRunning.value) AgentOrbMode.WAKE_STANDBY else AgentOrbMode.IDLE
+                                    )
+                                }
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                _isSpeaking.value = false
                                 SadoAgentBus.setOrbMode(
                                     if (SadoWakeService.isRunning.value) AgentOrbMode.WAKE_STANDBY else AgentOrbMode.IDLE
                                 )
                             }
-                        }
-
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            _isSpeaking.value = false
-                            SadoAgentBus.setOrbMode(
-                                if (SadoWakeService.isRunning.value) AgentOrbMode.WAKE_STANDBY else AgentOrbMode.IDLE
-                            )
-                        }
-                    })
-                    ttsReady = true
+                        })
+                        ttsReady = true
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "TTS configuration error", t)
                 }
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "TTS initialization error", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "TTS initialization error", t)
         }
     }
 
@@ -186,14 +190,14 @@ class SadoVoiceEngine(private val context: Context) {
             }
             speechRecognizer?.startListening(intent)
             _isListening.value = true
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start speech recognizer", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to start speech recognizer", t)
             _isListening.value = false
             SadoAgentBus.setAppMicBusy(false)
             SadoAgentBus.setOrbMode(
                 if (SadoWakeService.isRunning.value) AgentOrbMode.WAKE_STANDBY else AgentOrbMode.IDLE
             )
-            _speechError.value = e.localizedMessage ?: "Ovoz tanishni boshlashda xatolik."
+            _speechError.value = t.localizedMessage ?: "Ovoz tanishni boshlashda xatolik."
         }
     }
 
@@ -207,8 +211,8 @@ class SadoVoiceEngine(private val context: Context) {
             SadoAgentBus.setOrbMode(
                 if (SadoWakeService.isRunning.value) AgentOrbMode.WAKE_STANDBY else AgentOrbMode.IDLE
             )
-        } catch (e: Exception) {
-            Log.w(TAG, "Error stopping recognizer", e)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Error stopping recognizer", t)
         }
     }
 
@@ -219,12 +223,19 @@ class SadoVoiceEngine(private val context: Context) {
             .replace("#", "")
             .replace("`", "")
             .take(800)
-        textToSpeech?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "sado_tts_${System.currentTimeMillis()}")
+        try {
+            textToSpeech?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "sado_tts_${System.currentTimeMillis()}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "TTS speak failed", t)
+        }
     }
 
     fun stopSpeaking() {
-        if (ttsReady) {
-            textToSpeech?.stop()
+        try {
+            if (ttsReady) {
+                textToSpeech?.stop()
+            }
+        } catch (_: Throwable) {
         }
         _isSpeaking.value = false
         if (!SadoAgentBus.appMicBusy.value) {

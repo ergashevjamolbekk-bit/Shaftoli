@@ -272,7 +272,11 @@ private fun SadoMainShell(
     }
 
     LaunchedEffect(prefs.wakeServiceEnabled, prefs.wakeWord) {
-        if (prefs.wakeServiceEnabled && !SadoWakeService.isRunning.value) {
+        if (
+            prefs.wakeServiceEnabled &&
+            !SadoWakeService.isRunning.value &&
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) {
             val hasMic = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO

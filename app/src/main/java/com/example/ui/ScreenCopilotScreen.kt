@@ -327,11 +327,15 @@ fun ScreenCopilotScreen(
                             }
                             Button(
                                 onClick = {
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, copilotState.streamingResult)
+                                    try {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, copilotState.streamingResult)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Xabar yuborish"))
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "Ulashish ilovasi topilmadi", Toast.LENGTH_SHORT).show()
                                     }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Xabar yuborish"))
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -376,7 +380,7 @@ private fun decodeScaledBitmap(context: Context, uri: Uri): Bitmap? {
                 true
             )
         }
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         null
     }
 }

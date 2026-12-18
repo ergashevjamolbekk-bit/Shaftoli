@@ -1,5 +1,6 @@
 package com.example.system
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.media.ToneGenerator
@@ -23,6 +25,7 @@ import android.speech.tts.TextToSpeech
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.ai.SadoAiService
@@ -117,33 +120,49 @@ class SadoWakeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        if (intent == null || intent.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
         }
-        val customWord = intent?.getStringExtra(EXTRA_WAKE_WORD)?.trim()?.lowercase()
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            Log.w(TAG, "RECORD_AUDIO permission missing; stopping SadoWakeService safely")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val customWord = intent.getStringExtra(EXTRA_WAKE_WORD)?.trim()?.lowercase()
         if (!customWord.isNullOrBlank()) {
             wakeWord = customWord
         }
 
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "startForeground failed for SadoWakeService", t)
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         _isRunning.value = true
         SadoAgentBus.setOrbMode(AgentOrbMode.WAKE_STANDBY)
         if (!appMicBusy && !isCapturingActiveCommand) {
-            scheduleListenCycle(delayMs = 350L)
+            scheduleListenCycle(delayMs = 450L)
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun pauseRecognizer() {
@@ -190,10 +209,15 @@ class SadoWakeService : Service() {
 
                     override fun onError(error: Int) {
                         SadoAgentBus.setRmsLevel(0f)
+                        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                            Log.w(TAG, "SpeechRecognizer lacks mic permission in background; stopping wake loop")
+                            stopSelf()
+                            return
+                        }
                         val backoff = when (error) {
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1400L
-                            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 400L
-                            else -> 900L
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2200L
+                            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 700L
+                            else -> 1600L
                         }
                         scheduleListenCycle(backoff)
                     }
@@ -204,7 +228,7 @@ class SadoWakeService : Service() {
                         if (detected != null) {
                             onWakeWordDetected(detected)
                         } else {
-                            scheduleListenCycle(350L)
+                            scheduleListenCycle(500L)
                         }
                     }
 
@@ -228,9 +252,9 @@ class SadoWakeService : Service() {
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             }
             speechRecognizer?.startListening(recognizerIntent)
-        } catch (e: Exception) {
-            Log.w(TAG, "Passive wake loop retry", e)
-            scheduleListenCycle(1500L)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Passive wake loop retry", t)
+            scheduleListenCycle(2000L)
         }
     }
 
@@ -446,13 +470,14 @@ class SadoWakeService : Service() {
         try {
             val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
             tone.startTone(ToneGenerator.TONE_PROP_BEEP, 130)
-            mainHandler.postDelayed({
+            serviceScope.launch {
+                delay(240L)
                 try {
                     tone.release()
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
-            }, 220L)
-        } catch (_: Exception) {
+            }
+        } catch (_: Throwable) {
         }
     }
 
@@ -485,7 +510,7 @@ class SadoWakeService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_sado_mic_status)
             .setContentTitle(getString(R.string.wake_notification_title))
             .setContentText("«${wakeWord.replaceFirstChar { it.uppercase() }}» chaqiruv so'zini orqa fonda tinglamoqda")
             .setOngoing(true)
@@ -529,18 +554,26 @@ class SadoWakeService : Service() {
         val lastWakeTimestamp: StateFlow<Long> = _lastWakeTimestamp.asStateFlow()
 
         fun start(context: Context, wakeWord: String) {
-            val intent = Intent(context, SadoWakeService::class.java).apply {
-                putExtra(EXTRA_WAKE_WORD, wakeWord)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                val intent = Intent(context, SadoWakeService::class.java).apply {
+                    putExtra(EXTRA_WAKE_WORD, wakeWord)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Unable to start SadoWakeService", t)
             }
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, SadoWakeService::class.java))
+            try {
+                context.stopService(Intent(context, SadoWakeService::class.java))
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to stop SadoWakeService", t)
+            }
         }
     }
 }

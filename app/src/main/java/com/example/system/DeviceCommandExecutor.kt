@@ -84,20 +84,30 @@ class DeviceCommandExecutor(private val context: Context) {
     }
 
     fun setVolumePercent(percent: Int): ExecutionOutcome {
-        val clamped = percent.coerceIn(0, 100)
-        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val targetVol = (max * clamped) / 100
-        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, AudioManager.FLAG_SHOW_UI)
-        return ExecutionOutcome(true, "Media ovozi $clamped% ga o'rnatildi.")
+        return try {
+            val clamped = percent.coerceIn(0, 100)
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val targetVol = (max * clamped) / 100
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, AudioManager.FLAG_SHOW_UI)
+            ExecutionOutcome(true, "Media ovozi $clamped% ga o'rnatildi.")
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to set stream volume", e)
+            ExecutionOutcome(false, "Ovozni o'zgartirib bo'lmadi: qurilma ruxsat bermadi.")
+        }
     }
 
     private fun adjustVolume(direction: Int, message: String): ExecutionOutcome {
-        audioManager.adjustStreamVolume(
-            AudioManager.STREAM_MUSIC,
-            direction,
-            AudioManager.FLAG_SHOW_UI
-        )
-        return ExecutionOutcome(true, message)
+        return try {
+            audioManager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                direction,
+                AudioManager.FLAG_SHOW_UI
+            )
+            ExecutionOutcome(true, message)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to adjust stream volume", e)
+            ExecutionOutcome(false, "Ovozni o'zgartirib bo'lmadi: qurilma ruxsat bermadi.")
+        }
     }
 
     fun setFlashlight(enabled: Boolean): ExecutionOutcome {
@@ -229,8 +239,13 @@ class DeviceCommandExecutor(private val context: Context) {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
             if (launchIntent != null) {
-                context.startActivity(launchIntent)
-                return ExecutionOutcome(true, "${matched.second} ilovasi ochildi.")
+                return try {
+                    context.startActivity(launchIntent)
+                    ExecutionOutcome(true, "${matched.second} ilovasi ochildi.")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to launch package ${matched.first}", e)
+                    ExecutionOutcome(false, "${matched.second} ilovasini ochib bo'lmadi.")
+                }
             }
         }
         return ExecutionOutcome(false, "«$rawQuery» nomli ilova qurilmada topilmadi.")
@@ -271,25 +286,30 @@ class DeviceCommandExecutor(private val context: Context) {
         } else {
             findContactPhone(cleaned)
         }
-        return if (!phoneNumber.isNullOrBlank()) {
-            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNumber")).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        return try {
+            if (!phoneNumber.isNullOrBlank()) {
+                val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNumber")).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                context.startActivity(dialIntent)
+                ExecutionOutcome(true, "$rawTarget raqamiga qo'ng'iroq oynasi ochildi.")
+            } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                val dialIntent = Intent(Intent.ACTION_DIAL).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                context.startActivity(dialIntent)
+                ExecutionOutcome(
+                    true,
+                    "Kontaktlarni izlash ruxsati berilmagan; qo'ng'iroq oynasi ochildi."
+                )
+            } else {
+                ExecutionOutcome(false, "«$rawTarget» kontakti topilmadi.")
             }
-            context.startActivity(dialIntent)
-            ExecutionOutcome(true, "$rawTarget raqamiga qo'ng'iroq oynasi ochildi.")
-        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            val dialIntent = Intent(Intent.ACTION_DIAL).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            context.startActivity(dialIntent)
-            ExecutionOutcome(
-                true,
-                "Kontaktlarni izlash ruxsati berilmagan; qo'ng'iroq oynasi ochildi."
-            )
-        } else {
-            ExecutionOutcome(false, "«$rawTarget» kontakti topilmadi.")
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to open dialer", e)
+            ExecutionOutcome(false, "Qo'ng'iroq ilovasini ochib bo'lmadi.")
         }
     }
 
@@ -298,24 +318,29 @@ class DeviceCommandExecutor(private val context: Context) {
         val digits = cleaned.filter { it.isDigit() || it == '+' }
         val phoneNumber = if (digits.length >= 3) digits else findContactPhone(cleaned)
 
-        return if (!phoneNumber.isNullOrBlank()) {
-            val smsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phoneNumber")).apply {
-                putExtra("sms_body", body)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        return try {
+            if (!phoneNumber.isNullOrBlank()) {
+                val smsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phoneNumber")).apply {
+                    putExtra("sms_body", body)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                context.startActivity(smsIntent)
+                ExecutionOutcome(true, "$rawTarget uchun xabar oynasi tayyorlandi.")
+            } else {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, body)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                val chooser = Intent.createChooser(shareIntent, "Xabarni yuborish").apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                context.startActivity(chooser)
+                ExecutionOutcome(true, "Xabar matni yuborish uchun tayyorlandi.")
             }
-            context.startActivity(smsIntent)
-            ExecutionOutcome(true, "$rawTarget uchun xabar oynasi tayyorlandi.")
-        } else {
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, body)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            val chooser = Intent.createChooser(shareIntent, "Xabarni yuborish").apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            context.startActivity(chooser)
-            ExecutionOutcome(true, "Xabar matni yuborish uchun tayyorlandi.")
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to open messaging app", e)
+            ExecutionOutcome(false, "Xabar ilovasini ochib bo'lmadi.")
         }
     }
 

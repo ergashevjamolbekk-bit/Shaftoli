@@ -310,6 +310,10 @@ private class SadoFloatingOrbView(context: Context) : View(context) {
 
     private val sweepMatrix = Matrix()
     private var sweepShader: SweepGradient? = null
+    private var auraHotShader: RadialGradient? = null
+    private var auraIdleShader: RadialGradient? = null
+    private var coreHotShader: RadialGradient? = null
+    private var coreIdleShader: RadialGradient? = null
 
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -363,7 +367,51 @@ private class SadoFloatingOrbView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        sweepShader = SweepGradient(w / 2f, h / 2f, auroraColors, null)
+        val minDim = w.coerceAtMost(h).toFloat()
+        if (minDim <= 0f) return
+        val cx = w / 2f
+        val cy = h / 2f
+        sweepShader = SweepGradient(cx, cy, auroraColors, null)
+
+        val auraRadius = minDim * 0.49f
+        auraHotShader = RadialGradient(
+            cx, cy, auraRadius,
+            intArrayOf(
+                Color.argb(190, 6, 182, 212),
+                Color.argb(95, 168, 85, 247),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0.25f, 0.7f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        auraIdleShader = RadialGradient(
+            cx, cy, auraRadius,
+            intArrayOf(
+                Color.argb(85, 6, 182, 212),
+                Color.argb(42, 168, 85, 247),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0.25f, 0.7f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        val baseCore = minDim * 0.30f
+        coreHotShader = RadialGradient(
+            cx - baseCore * 0.25f,
+            cy - baseCore * 0.25f,
+            baseCore * 1.3f,
+            intArrayOf(Color.parseColor("#06B6D4"), Color.parseColor("#4F46E5"), Color.parseColor("#0B1220")),
+            floatArrayOf(0f, 0.58f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        coreIdleShader = RadialGradient(
+            cx - baseCore * 0.25f,
+            cy - baseCore * 0.25f,
+            baseCore * 1.3f,
+            intArrayOf(Color.parseColor("#0F2942"), Color.parseColor("#0A1324")),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -389,20 +437,9 @@ private class SadoFloatingOrbView(context: Context) : View(context) {
         val coreRadius = minDim * (0.27f + reactiveBoost * 0.12f)
         val outerGlowRadius = minDim * (0.46f + reactiveBoost * 0.08f)
 
-        // 1. Soft Gemini-style ambient aura
-        val auraAlpha = if (isHot) (130 + (smoothedRms * 90).toInt()).coerceAtMost(220) else 85
-        glowPaint.shader = RadialGradient(
-            cx,
-            cy,
-            outerGlowRadius,
-            intArrayOf(
-                Color.argb(auraAlpha, 6, 182, 212),
-                Color.argb(auraAlpha / 2, 168, 85, 247),
-                Color.TRANSPARENT
-            ),
-            floatArrayOf(0.25f, 0.7f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        // 1. Soft Gemini-style ambient aura (cached shader)
+        glowPaint.shader = if (isHot) auraHotShader else auraIdleShader
+        glowPaint.alpha = if (isHot) (185 + (smoothedRms * 70).toInt()).coerceAtMost(255) else 200
         canvas.drawCircle(cx, cy, outerGlowRadius, glowPaint)
 
         // 2. Voice-reactive shockwave ring
@@ -419,19 +456,8 @@ private class SadoFloatingOrbView(context: Context) : View(context) {
         ringPaint.strokeWidth = dp(if (isHot) 3.4f else 2.4f)
         canvas.drawCircle(cx, cy, coreRadius * 1.07f, ringPaint)
 
-        // 4. Inner dark-glass / luminous orb core
-        corePaint.shader = RadialGradient(
-            cx - coreRadius * 0.25f,
-            cy - coreRadius * 0.25f,
-            coreRadius * 1.25f,
-            if (isHot) {
-                intArrayOf(Color.parseColor("#06B6D4"), Color.parseColor("#4F46E5"), Color.parseColor("#0B1220"))
-            } else {
-                intArrayOf(Color.parseColor("#0F2942"), Color.parseColor("#0A1324"))
-            },
-            floatArrayOf(0f, 0.58f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        // 4. Inner dark-glass / luminous orb core (cached shader)
+        corePaint.shader = if (isHot) coreHotShader else coreIdleShader
         canvas.drawCircle(cx, cy, coreRadius, corePaint)
 
         // 5. Voice-vibration equalizer bars inside the circular orb

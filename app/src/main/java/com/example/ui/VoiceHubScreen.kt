@@ -29,7 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -501,7 +501,10 @@ fun VoiceHubScreen(
                         }
                     }
                 } else {
-                    items(state.data.take(15), key = { it.id }) { log ->
+                    itemsIndexed(
+                        items = state.data.take(15),
+                        key = { idx, log -> log.id.ifBlank { "log_$idx" } }
+                    ) { _, log ->
                         CommandLogRow(
                             log = log,
                             onReplay = { viewModel.submitVoiceOrTextCommand(log.utterance) },
@@ -563,6 +566,7 @@ private fun ResonanceOrb(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (size.minDimension <= 0f) return@Canvas
             val center = Offset(size.width / 2f, size.height / 2f)
             val baseRadius = size.minDimension * 0.28f * activeFactor
 

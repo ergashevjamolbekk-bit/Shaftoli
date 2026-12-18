@@ -27,6 +27,7 @@ class SadoAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var floatingOrbManager: SadoFloatingOrbManager? = null
+    private var lastTextScanAtMs = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -45,13 +46,20 @@ class SadoAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString()
-        if (!pkg.isNullOrBlank() && pkg != packageName) {
-            _activePackageName.value = pkg
-        }
-        val captured = extractVisibleTextSafely()
-        if (captured.isNotBlank()) {
-            _lastCapturedScreenText.value = captured
+        try {
+            val pkg = event?.packageName?.toString()
+            if (!pkg.isNullOrBlank() && pkg != packageName) {
+                _activePackageName.value = pkg
+            }
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastTextScanAtMs >= 450L) {
+                lastTextScanAtMs = now
+                val captured = extractVisibleTextSafely()
+                if (captured.isNotBlank()) {
+                    _lastCapturedScreenText.value = captured
+                }
+            }
+        } catch (_: Throwable) {
         }
     }
 
@@ -140,10 +148,14 @@ class SadoAccessibilityService : AccessibilityService() {
     }
 
     private fun extractVisibleTextSafely(): String {
-        val root = rootInActiveWindow ?: return ""
-        val lines = LinkedHashSet<String>()
-        collectNodeText(root, lines, depth = 0)
-        return lines.joinToString("\n").take(3500)
+        return try {
+            val root = rootInActiveWindow ?: return ""
+            val lines = LinkedHashSet<String>()
+            collectNodeText(root, lines, depth = 0)
+            lines.joinToString("\n").take(3500)
+        } catch (_: Throwable) {
+            ""
+        }
     }
 
     private fun collectNodeText(
