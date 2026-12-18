@@ -275,6 +275,7 @@ class SadoFloatingOrbManager(private val context: Context) {
             mode == AgentOrbMode.PROCESSING ||
             mode == AgentOrbMode.WAKE_STANDBY ||
             SadoAgentBus.appMicBusy.value ||
+            SadoAgentBus.isAgentRunning.value ||
             SadoTtsManager.isSpeaking.value
         ) {
             SadoAgentBus.setVoicePaused(true)

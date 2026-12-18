@@ -46,6 +46,9 @@ class SadoWakeService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val aiService by lazy { SadoAiService() }
     private val commandExecutor by lazy { DeviceCommandExecutor(applicationContext) }
+    private val uiAgentExecutor by lazy {
+        SadoUiAgentExecutor(applicationContext, aiService, commandExecutor)
+    }
     private val settingsDataStore by lazy { SettingsDataStore(applicationContext) }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -183,7 +186,7 @@ class SadoWakeService : Service() {
 
         wakeLoopJob = serviceScope.launch {
             while (isActive && !isStopping && !isVoicePaused) {
-                if (appMicBusy || isCapturingActiveCommand || SadoTtsManager.isSpeaking.value) {
+                if (appMicBusy || isCapturingActiveCommand || SadoTtsManager.isSpeaking.value || SadoAgentBus.isAgentRunning.value) {
                     delay(350L)
                     continue
                 }
@@ -258,6 +261,8 @@ class SadoWakeService : Service() {
 
         if (commandText.length >= 3) {
             executeBackgroundVoiceCommand(commandText, directIntent)
+        } else if (SadoAgentBus.mainAppInForeground.value) {
+            launchMainAppWithGemini(commandText = null)
         } else if (SadoAccessibilityService.isConnected.value && SadoAgentBus.floatingOrbEnabled.value) {
             startActiveCommandCapture()
         } else {
@@ -278,16 +283,16 @@ class SadoWakeService : Service() {
 
         SadoAgentBus.triggerGeminiReveal()
         SadoAgentBus.setOrbMode(AgentOrbMode.LISTENING)
-        SadoAgentBus.showSubtitle("Sado AI", "Eshitaman, gapiring...", isUser = false, autoClearMs = 7500L)
+        SadoAgentBus.showSubtitle("Sado AI", "Eshitaman, gapiring...", isUser = false, autoClearMs = 9500L)
 
         activeCaptureJob = serviceScope.launch {
             try {
-                // Short yield for 20ms AudioRecord preemption
-                delay(35L)
+                // Let 75ms activation chime finish so it doesn't enter mic noise calibration
+                delay(100L)
                 val clip = SadoAudioCaptureManager.captureActiveSpeech(
-                    maxDurationMs = 8_500L,
-                    silenceAutoStopMs = 500L,
-                    noSpeechTimeoutMs = 4_400L,
+                    maxDurationMs = 11_000L,
+                    silenceAutoStopMs = 700L,
+                    noSpeechTimeoutMs = 10_000L,
                     shouldStop = { isStopping || isVoicePaused || appMicBusy },
                     onRms = { level -> SadoAgentBus.setRmsLevel(level) }
                 )
@@ -295,7 +300,12 @@ class SadoWakeService : Service() {
                 SadoAgentBus.setRmsLevel(0f)
                 if (isVoicePaused || !clip.hadSpeech) {
                     if (!isVoicePaused) {
-                        SadoAgentBus.showSubtitle("Sado AI", "Ovoz eshitilmadi", isUser = false, autoClearMs = 2200L)
+                        val msg = if (clip.timedOutNoSpeech) {
+                            "10 soniya gapirilmadi — diktafon pauzada. «$wakeWord» deb chaqiring"
+                        } else {
+                            "Ovoz eshitilmadi"
+                        }
+                        SadoAgentBus.showSubtitle("Sado AI", msg, isUser = false, autoClearMs = 3400L)
                     }
                     return@launch
                 }
@@ -374,6 +384,25 @@ class SadoWakeService : Service() {
             SadoAgentBus.requestScreenLensTranslation()
             return
         }
+        if (parsed.actionType == "DESCRIBE_SCREEN") {
+            val outcome = uiAgentExecutor.describeActiveScreen(parsed.target.ifBlank { utterance })
+            val msg = outcome.statusMessage
+            SadoAgentBus.setOrbMode(AgentOrbMode.SPEAKING)
+            SadoAgentBus.showSubtitle("Sado AI", msg, isUser = false, autoClearMs = 7000L)
+            SadoTtsManager.speak(applicationContext, msg)
+            return
+        }
+        if (parsed.actionType == "UI_AGENT_TASK") {
+            val outcome = uiAgentExecutor.runAutonomousTask(
+                goal = parsed.messageBody.ifBlank { utterance },
+                appHint = parsed.target
+            )
+            val msg = outcome.statusMessage.ifBlank { parsed.uzbekReply }
+            SadoAgentBus.setOrbMode(AgentOrbMode.SPEAKING)
+            SadoAgentBus.showSubtitle("Sado AI", msg, isUser = false, autoClearMs = 6000L)
+            SadoTtsManager.speak(applicationContext, msg)
+            return
+        }
         if (parsed.actionType == "CREATE_PLAN" || parsed.actionType == "ANALYZE_SCREEN") {
             launchMainAppWithGemini(commandText = utterance)
             return
@@ -425,10 +454,10 @@ class SadoWakeService : Service() {
 
     private fun playActivationChime() {
         try {
-            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
-            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 130)
+            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 48)
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 75)
             serviceScope.launch {
-                delay(240L)
+                delay(180L)
                 try {
                     tone.release()
                 } catch (_: Throwable) {

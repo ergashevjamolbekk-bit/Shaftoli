@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -12,8 +14,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 private const val TAG = "SadoAudioCapture"
@@ -23,12 +26,15 @@ data class CapturedVoiceClip(
     val pcmSamples: ShortArray,
     val wavBytes: ByteArray,
     val durationMs: Long,
-    val hadSpeech: Boolean
+    val hadSpeech: Boolean,
+    val timedOutNoSpeech: Boolean = false
 )
 
 /**
- * Reliable single-owner AudioRecord controller that works across Xiaomi/HyperOS/Samsung/Pixel
- * without relying on device SpeechRecognizer language packs.
+ * Reliable single-owner AudioRecord controller tuned for Xiaomi/HyperOS/Samsung/Pixel:
+ * - Prefers standard MediaRecorder.AudioSource.MIC (full mic gain) with optional hardware AGC
+ * - Uses adaptive noise-floor + peak-amplitude VAD + post-capture energy fallback
+ * - Normalizes soft-spoken PCM before sending to Gemini / Voice Match
  */
 object SadoAudioCaptureManager {
 
@@ -45,31 +51,63 @@ object SadoAudioCaptureManager {
         wakePreemptRequested = false
     }
 
+    private class RecorderSession(
+        val recorder: AudioRecord,
+        val agc: AutomaticGainControl?,
+        val ns: NoiseSuppressor?
+    ) {
+        fun releaseQuietly() {
+            try {
+                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    recorder.stop()
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                agc?.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                ns?.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                recorder.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     suspend fun captureActiveSpeech(
-        maxDurationMs: Long = 8_500L,
-        silenceAutoStopMs: Long = 500L,
-        noSpeechTimeoutMs: Long = 4_400L,
+        maxDurationMs: Long = 11_000L,
+        silenceAutoStopMs: Long = 700L,
+        noSpeechTimeoutMs: Long = 10_000L,
         shouldStop: () -> Boolean = { false },
         onRms: (Float) -> Unit = {},
         onSpeechStarted: () -> Unit = {}
     ): CapturedVoiceClip = micMutex.withLock {
         wakePreemptRequested = false
         withContext(Dispatchers.IO) {
-            val recorder = createRecorder()
+            val session = createRecorderSession()
                 ?: throw IllegalStateException("Mikrofon (AudioRecord) ishga tushmadi.")
+            val recorder = session.recorder
 
-            val chunkSize = 320 // 20ms @ 16kHz for 2x faster VAD cutoff & 50fps wave animation
+            val chunkSize = 320 // 20ms @ 16kHz
             val buffer = ShortArray(chunkSize)
-            val allSamples = ArrayList<Short>(CAPTURE_SAMPLE_RATE * 4)
+            val allSamples = ArrayList<Short>(CAPTURE_SAMPLE_RATE * 5)
+            val chunkRmsHistory = ArrayList<Float>(512)
 
             var startMs = System.currentTimeMillis()
-            var noiseBaseline = 0.011f
-            var calibrationChunks = 0
+            var chunkIndex = 0
+            var noiseBaseline = 0.0045f
+            var calibrationSamples = 0
             var speechDetected = false
             var speechStartMs = 0L
             var lastVoiceMs = startMs
             var notifiedSpeechStart = false
+            var timedOutNoSpeech = false
+            var maxPeakAbs = 0
 
             try {
                 recorder.startRecording()
@@ -82,27 +120,49 @@ object SadoAudioCaptureManager {
 
                 while (currentCoroutineContext().isActive && !shouldStop()) {
                     val read = recorder.read(buffer, 0, chunkSize)
-                    if (read <= 0) continue
+                    if (read <= 0) {
+                        val elapsedErr = System.currentTimeMillis() - startMs
+                        if (elapsedErr >= noSpeechTimeoutMs) {
+                            timedOutNoSpeech = !speechDetected
+                            break
+                        }
+                        continue
+                    }
 
                     val now = System.currentTimeMillis()
                     var sumSq = 0.0
+                    var chunkPeak = 0
                     for (i in 0 until read) {
-                        allSamples.add(buffer[i])
-                        val norm = buffer[i] / 32768.0
+                        val s = buffer[i]
+                        allSamples.add(s)
+                        val a = abs(s.toInt())
+                        if (a > chunkPeak) chunkPeak = a
+                        val norm = s / 32768.0
                         sumSq += norm * norm
                     }
+                    if (chunkPeak > maxPeakAbs) maxPeakAbs = chunkPeak
+
                     val rms = sqrt(sumSq / read).toFloat()
-                    val visualRms = (rms / 0.14f).coerceIn(0f, 1f)
+                    val peakNorm = chunkPeak / 32768f
+                    chunkRmsHistory.add(rms)
+
+                    // Responsive UI wavebars even for soft voices
+                    val visualRms = max(rms / 0.085f, peakNorm / 0.35f).coerceIn(0f, 1f)
                     onRms(visualRms)
 
-                    // Calibrate ambient noise during first ~80ms (4 chunks)
-                    if (!speechDetected && calibrationChunks < 4) {
-                        noiseBaseline = ((noiseBaseline * calibrationChunks) + rms) / (calibrationChunks + 1)
-                        calibrationChunks++
+                    // Skip initial 2 chunks (40ms) hardware pop, then learn quiet ambient floor capped safely
+                    if (chunkIndex in 2..6 && !speechDetected) {
+                        val clampedSample = rms.coerceAtMost(0.015f)
+                        noiseBaseline = ((noiseBaseline * calibrationSamples) + clampedSample) / (calibrationSamples + 1)
+                        calibrationSamples++
+                    } else if (!speechDetected && rms < noiseBaseline * 1.45f) {
+                        noiseBaseline = noiseBaseline * 0.85f + rms.coerceAtMost(0.015f) * 0.15f
                     }
+                    chunkIndex++
 
-                    val speechThreshold = max(0.013f, noiseBaseline * 1.95f)
-                    if (rms >= speechThreshold) {
+                    val speechThreshold = max(0.0038f, (noiseBaseline.coerceAtMost(0.014f)) * 1.8f)
+                    val peakTrigger = max(0.016f, speechThreshold * 3.4f)
+                    if (chunkIndex >= 2 && (rms >= speechThreshold || peakNorm >= peakTrigger)) {
                         if (!speechDetected) {
                             speechDetected = true
                             speechStartMs = now
@@ -116,10 +176,11 @@ object SadoAudioCaptureManager {
 
                     val elapsed = now - startMs
                     if (elapsed >= maxDurationMs) break
-                    if (speechDetected && (now - speechStartMs) >= 280L && (now - lastVoiceMs) >= silenceAutoStopMs) {
+                    if (speechDetected && (now - speechStartMs) >= 320L && (now - lastVoiceMs) >= silenceAutoStopMs) {
                         break
                     }
                     if (!speechDetected && elapsed >= noSpeechTimeoutMs) {
+                        timedOutNoSpeech = true
                         break
                     }
                 }
@@ -127,31 +188,36 @@ object SadoAudioCaptureManager {
                 throw e
             } finally {
                 onRms(0f)
-                try {
-                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        recorder.stop()
-                    }
-                } catch (_: Throwable) {
-                }
-                try {
-                    recorder.release()
-                } catch (_: Throwable) {
+                session.releaseQuietly()
+            }
+
+            // Fallback energy check: if user spoke quietly without crossing real-time trigger, salvage speech
+            if (!speechDetected && !shouldStop() && chunkRmsHistory.size >= 15 && maxPeakAbs >= 350) {
+                val sorted = chunkRmsHistory.sorted()
+                val p20 = sorted[(sorted.size * 0.2f).toInt().coerceIn(0, sorted.lastIndex)]
+                val p90 = sorted[(sorted.size * 0.9f).toInt().coerceIn(0, sorted.lastIndex)]
+                if (p90 >= max(0.0028f, p20 * 1.65f)) {
+                    speechDetected = true
+                    timedOutNoSpeech = false
                 }
             }
 
             val rawPcm = ShortArray(allSamples.size) { idx -> allSamples[idx] }
             val trimmedPcm = if (speechDetected) {
-                trimSilenceAroundSpeech(rawPcm, max(0.011f, noiseBaseline * 1.6f))
+                trimSilenceAroundSpeech(rawPcm, max(0.0035f, noiseBaseline.coerceAtMost(0.012f) * 1.5f))
             } else {
                 rawPcm
             }
-            val wav = VoicePrintAnalyzer.encodePcm16ToWav(trimmedPcm, CAPTURE_SAMPLE_RATE)
-            val duration = (trimmedPcm.size * 1000L) / CAPTURE_SAMPLE_RATE
+            val finalPcm = if (speechDetected) normalizeQuietSpeech(trimmedPcm) else trimmedPcm
+            val wav = VoicePrintAnalyzer.encodePcm16ToWav(finalPcm, CAPTURE_SAMPLE_RATE)
+            val duration = (finalPcm.size * 1000L) / CAPTURE_SAMPLE_RATE
+            val hadSpeech = speechDetected && finalPcm.size >= CAPTURE_SAMPLE_RATE / 6
             CapturedVoiceClip(
-                pcmSamples = trimmedPcm,
+                pcmSamples = finalPcm,
                 wavBytes = wav,
                 durationMs = duration,
-                hadSpeech = speechDetected && trimmedPcm.size >= CAPTURE_SAMPLE_RATE / 4
+                hadSpeech = hadSpeech,
+                timedOutNoSpeech = !hadSpeech && timedOutNoSpeech
             )
         }
     }
@@ -168,7 +234,8 @@ object SadoAudioCaptureManager {
         if (wakePreemptRequested || !micMutex.tryLock()) return null
         return try {
             withContext(Dispatchers.IO) {
-                val recorder = createRecorder() ?: return@withContext null
+                val session = createRecorderSession() ?: return@withContext null
+                val recorder = session.recorder
                 val chunkSize = 320 // 20ms @ 16kHz
                 val buffer = ShortArray(chunkSize)
 
@@ -177,7 +244,7 @@ object SadoAudioCaptureManager {
                 val preRoll = ArrayDeque<Short>(preRollCapacity + chunkSize)
                 val captured = ArrayList<Short>(CAPTURE_SAMPLE_RATE * 2)
 
-                var noiseFloor = 0.012f
+                var noiseFloor = 0.0055f
                 var warmupChunks = 0
                 var triggered = false
                 var triggerTimeMs = 0L
@@ -196,19 +263,23 @@ object SadoAudioCaptureManager {
 
                         val now = System.currentTimeMillis()
                         var sumSq = 0.0
+                        var chunkPeak = 0
                         for (i in 0 until read) {
+                            val a = abs(buffer[i].toInt())
+                            if (a > chunkPeak) chunkPeak = a
                             val norm = buffer[i] / 32768.0
                             sumSq += norm * norm
                         }
                         val rms = sqrt(sumSq / read).toFloat()
-                        onRms((rms / 0.16f).coerceIn(0f, 0.7f))
+                        val peakNorm = chunkPeak / 32768f
+                        onRms(max(rms / 0.10f, peakNorm / 0.40f).coerceIn(0f, 0.75f))
 
                         if (!triggered) {
-                            if (warmupChunks < 6) {
-                                noiseFloor = ((noiseFloor * warmupChunks) + rms) / (warmupChunks + 1)
+                            if (warmupChunks < 5) {
+                                noiseFloor = ((noiseFloor * warmupChunks) + rms.coerceAtMost(0.016f)) / (warmupChunks + 1)
                                 warmupChunks++
-                            } else {
-                                noiseFloor = noiseFloor * 0.96f + rms * 0.04f
+                            } else if (rms < noiseFloor * 1.6f) {
+                                noiseFloor = noiseFloor * 0.94f + rms.coerceAtMost(0.016f) * 0.06f
                             }
 
                             for (i in 0 until read) {
@@ -216,8 +287,9 @@ object SadoAudioCaptureManager {
                                 if (preRoll.size > preRollCapacity) preRoll.removeFirst()
                             }
 
-                            val triggerThresh = max(0.017f, noiseFloor * 2.15f)
-                            if (warmupChunks >= 4 && rms >= triggerThresh) {
+                            val triggerThresh = max(0.0065f, noiseFloor.coerceAtMost(0.014f) * 1.95f)
+                            val peakTrigger = max(0.024f, triggerThresh * 3.4f)
+                            if (warmupChunks >= 3 && (rms >= triggerThresh || peakNorm >= peakTrigger)) {
                                 triggered = true
                                 triggerTimeMs = now
                                 lastLoudMs = now
@@ -229,12 +301,12 @@ object SadoAudioCaptureManager {
                             for (i in 0 until read) {
                                 captured.add(buffer[i])
                             }
-                            if (rms >= max(0.014f, noiseFloor * 1.75f)) {
+                            if (rms >= max(0.005f, noiseFloor.coerceAtMost(0.014f) * 1.65f)) {
                                 lastLoudMs = now
                             }
                             val burstDur = now - triggerTimeMs
                             val silenceDur = now - lastLoudMs
-                            if (burstDur >= 2_500L || (burstDur >= 750L && silenceDur >= 380L)) {
+                            if (burstDur >= 2_600L || (burstDur >= 700L && silenceDur >= 420L)) {
                                 break
                             }
                         }
@@ -246,28 +318,20 @@ object SadoAudioCaptureManager {
                     return@withContext null
                 } finally {
                     onRms(0f)
-                    try {
-                        if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                            recorder.stop()
-                        }
-                    } catch (_: Throwable) {
-                    }
-                    try {
-                        recorder.release()
-                    } catch (_: Throwable) {
-                    }
+                    session.releaseQuietly()
                 }
 
-                if (wakePreemptRequested || !triggered || captured.size < CAPTURE_SAMPLE_RATE / 3) {
+                if (wakePreemptRequested || !triggered || captured.size < CAPTURE_SAMPLE_RATE / 4) {
                     return@withContext null
                 }
                 val rawPcm = ShortArray(captured.size) { captured[it] }
-                val trimmed = trimSilenceAroundSpeech(rawPcm, max(0.012f, noiseFloor * 1.6f))
-                val wav = VoicePrintAnalyzer.encodePcm16ToWav(trimmed, CAPTURE_SAMPLE_RATE)
+                val trimmed = trimSilenceAroundSpeech(rawPcm, max(0.0045f, noiseFloor.coerceAtMost(0.012f) * 1.5f))
+                val normalized = normalizeQuietSpeech(trimmed)
+                val wav = VoicePrintAnalyzer.encodePcm16ToWav(normalized, CAPTURE_SAMPLE_RATE)
                 CapturedVoiceClip(
-                    pcmSamples = trimmed,
+                    pcmSamples = normalized,
                     wavBytes = wav,
-                    durationMs = (trimmed.size * 1000L) / CAPTURE_SAMPLE_RATE,
+                    durationMs = (normalized.size * 1000L) / CAPTURE_SAMPLE_RATE,
                     hadSpeech = true
                 )
             }
@@ -296,24 +360,41 @@ object SadoAudioCaptureManager {
             i += window
         }
         if (firstVoiceIdx == -1 || lastVoiceIdx <= firstVoiceIdx) return samples
-        val padSamples = (CAPTURE_SAMPLE_RATE * 0.14f).toInt() // 140ms lead/trail context
+        val padSamples = (CAPTURE_SAMPLE_RATE * 0.16f).toInt() // 160ms lead/trail context
         val start = (firstVoiceIdx - padSamples).coerceAtLeast(0)
         val end = (lastVoiceIdx + padSamples).coerceAtMost(samples.size)
         if (end - start < CAPTURE_SAMPLE_RATE / 4) return samples
         return samples.copyOfRange(start, end)
     }
 
+    private fun normalizeQuietSpeech(samples: ShortArray): ShortArray {
+        var maxAbs = 0
+        for (s in samples) {
+            val a = abs(s.toInt())
+            if (a > maxAbs) maxAbs = a
+        }
+        // Only boost legitimately audible yet soft recordings so Gemini & Voice Match hear clearly
+        if (maxAbs !in 250..11_000) return samples
+        val gain = (16_000f / maxAbs.toFloat()).coerceIn(1f, 8f)
+        return ShortArray(samples.size) { idx ->
+            (samples[idx] * gain).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+    }
+
     @SuppressLint("MissingPermission")
-    private fun createRecorder(): AudioRecord? {
+    private fun createRecorderSession(): RecorderSession? {
         val minBuf = AudioRecord.getMinBufferSize(
             CAPTURE_SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(3200)
 
+        // Standard MIC gives full microphone gain on Xiaomi/HyperOS without aggressive attenuation
         val sources = listOf(
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC
+            MediaRecorder.AudioSource.DEFAULT
         )
         for (src in sources) {
             try {
@@ -325,7 +406,21 @@ object SadoAudioCaptureManager {
                     minBuf
                 )
                 if (ar.state == AudioRecord.STATE_INITIALIZED) {
-                    return ar
+                    val agc = try {
+                        if (AutomaticGainControl.isAvailable()) {
+                            AutomaticGainControl.create(ar.audioSessionId)?.apply { enabled = true }
+                        } else null
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    val ns = try {
+                        if (NoiseSuppressor.isAvailable()) {
+                            NoiseSuppressor.create(ar.audioSessionId)?.apply { enabled = true }
+                        } else null
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    return RecorderSession(ar, agc, ns)
                 }
                 ar.release()
             } catch (t: Throwable) {

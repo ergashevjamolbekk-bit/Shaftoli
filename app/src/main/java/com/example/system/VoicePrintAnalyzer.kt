@@ -60,9 +60,9 @@ object VoicePrintAnalyzer {
         val sortedRms = frameRms.sorted()
         val noiseFloor = sortedRms[(sortedRms.size * 0.2).toInt().coerceIn(0, sortedRms.lastIndex)]
         val peakRms = sortedRms.last()
-        if (peakRms < 0.012f) return emptyList()
+        if (peakRms < 0.004f) return emptyList()
 
-        val speechThresh = max(0.012f, max(noiseFloor * 2.2f, peakRms * 0.18f))
+        val speechThresh = max(0.004f, max(noiseFloor * 1.9f, peakRms * 0.16f))
         val voicedFeatureRows = mutableListOf<FloatArray>()
         val pitchValues = mutableListOf<Float>()
         val centroidValues = mutableListOf<Float>()

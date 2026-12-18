@@ -54,6 +54,9 @@ class SadoVoiceEngine(
     private val _speechError = MutableStateFlow<String?>(null)
     val speechError: StateFlow<String?> = _speechError.asStateFlow()
 
+    private val _dictationPausedNotice = MutableStateFlow<String?>(null)
+    val dictationPausedNotice: StateFlow<String?> = _dictationPausedNotice.asStateFlow()
+
     init {
         SadoTtsManager.ensureInitialized(context)
     }
@@ -82,6 +85,7 @@ class SadoVoiceEngine(
         SadoAgentBus.setVoicePaused(false)
         stopSpeaking()
         _speechError.value = null
+        _dictationPausedNotice.value = null
         _partialTranscript.value = "Gapiring, tinglayapman..."
         SadoAgentBus.setAppMicBusy(true)
         SadoAgentBus.setOrbMode(AgentOrbMode.LISTENING)
@@ -91,9 +95,9 @@ class SadoVoiceEngine(
         captureJob = engineScope.launch {
             try {
                 val clip = SadoAudioCaptureManager.captureActiveSpeech(
-                    maxDurationMs = 8_500L,
-                    silenceAutoStopMs = 500L,
-                    noSpeechTimeoutMs = 4_400L,
+                    maxDurationMs = 11_000L,
+                    silenceAutoStopMs = 700L,
+                    noSpeechTimeoutMs = 10_000L,
                     shouldStop = { stopRequested || SadoAgentBus.isVoicePaused.value },
                     onRms = { level ->
                         _rmsLevel.value = level
@@ -115,7 +119,20 @@ class SadoVoiceEngine(
 
                 if (!clip.hadSpeech) {
                     _partialTranscript.value = ""
-                    _speechError.value = "Ovoz eshitilmadi, qayta urinib ko'ring."
+                    if (clip.timedOutNoSpeech && !stopRequested) {
+                        val wakeName = SadoAgentBus.wakeWord.value
+                        val notice = "10 soniya gapirilmadi — diktafon pauzada. «$wakeName» deb chaqiring"
+                        _dictationPausedNotice.value = notice
+                        _speechError.value = null
+                        SadoAgentBus.setAppMicBusy(false)
+                        if (!SadoWakeService.isRunning.value) {
+                            SadoWakeService.start(context, wakeName)
+                        }
+                        SadoAgentBus.setOrbMode(AgentOrbMode.WAKE_STANDBY)
+                        SadoAgentBus.showSubtitle("Sado AI", notice, isUser = false, autoClearMs = 4000L)
+                    } else {
+                        _speechError.value = "Ovoz eshitilmadi, qayta urinib ko'ring."
+                    }
                     return@launch
                 }
 
@@ -192,12 +209,13 @@ class SadoVoiceEngine(
 
         stopListening()
         stopSpeaking()
+        SadoAudioCaptureManager.requestPreemptWake()
         SadoAgentBus.setAppMicBusy(true)
         return try {
             val clip = SadoAudioCaptureManager.captureActiveSpeech(
-                maxDurationMs = 5_500L,
-                silenceAutoStopMs = 950L,
-                noSpeechTimeoutMs = 4_800L,
+                maxDurationMs = 10_500L,
+                silenceAutoStopMs = 850L,
+                noSpeechTimeoutMs = 10_000L,
                 shouldStop = shouldStop,
                 onRms = onRms
             )
@@ -216,6 +234,7 @@ class SadoVoiceEngine(
         } catch (t: Throwable) {
             EnrollmentCaptureOutcome(emptyList(), false, t.localizedMessage ?: "Yozib olishda xatolik.")
         } finally {
+            SadoAudioCaptureManager.clearPreemptWake()
             SadoAgentBus.setAppMicBusy(false)
             onRms(0f)
         }
@@ -260,6 +279,7 @@ class SadoVoiceEngine(
 
     fun clearError() {
         _speechError.value = null
+        _dictationPausedNotice.value = null
     }
 
     fun release() {

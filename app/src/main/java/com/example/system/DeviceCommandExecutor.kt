@@ -33,6 +33,8 @@ data class ExecutionOutcome(
 
 class DeviceCommandExecutor(private val context: Context) {
 
+    val appContext: Context get() = context.applicationContext
+
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -215,7 +217,40 @@ class DeviceCommandExecutor(private val context: Context) {
         }
     }
 
-    private fun openAppByName(rawQuery: String): ExecutionOutcome {
+    fun listInstalledAppLabels(limit: Int = 32): String {
+        return try {
+            val pm = context.packageManager
+            val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val activities = pm.queryIntentActivities(mainIntent, 0)
+            activities.mapNotNull { info ->
+                val label = info.loadLabel(pm).toString().trim()
+                val pkg = info.activityInfo?.packageName.orEmpty()
+                if (label.isNotBlank() && pkg != context.packageName) label else null
+            }.distinct().take(limit).joinToString(", ")
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    fun findPackageForAppName(rawQuery: String): String? {
+        val cleaned = normalizeUzbekTarget(rawQuery)
+        if (cleaned.isBlank()) return null
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val activities = pm.queryIntentActivities(mainIntent, 0)
+        return activities
+            .map { resolveInfo ->
+                val label = resolveInfo.loadLabel(pm).toString()
+                val pkg = resolveInfo.activityInfo.packageName
+                val score = matchAppScore(cleaned, label.lowercase(), pkg.lowercase())
+                Triple(pkg, label, score)
+            }
+            .filter { it.third > 0 }
+            .maxByOrNull { it.third }
+            ?.first
+    }
+
+    fun openAppByName(rawQuery: String): ExecutionOutcome {
         val cleaned = normalizeUzbekTarget(rawQuery)
         if (cleaned.isBlank()) {
             return ExecutionOutcome(false, "Qaysi ilovani ochishni aniqlab bo'lmadi.")
@@ -255,8 +290,8 @@ class DeviceCommandExecutor(private val context: Context) {
         if (label == query) return 100
         if (label.startsWith(query)) return 85
         if (label.contains(query)) return 70
-        if (query.contains(label) && label.length >= 3) return 60
-        if (pkg.contains(query) && query.length >= 3) return 45
+        if (query.contains(label) && label.length >= 2) return 60
+        if (pkg.contains(query) && query.length >= 2) return 45
 
         val aliases = mapOf(
             "sozlamalar" to listOf("settings", "sozlama"),
@@ -268,7 +303,9 @@ class DeviceCommandExecutor(private val context: Context) {
             "taqvim" to listOf("calendar"),
             "soat" to listOf("clock"),
             "brauzer" to listOf("chrome", "browser"),
-            "xarita" to listOf("maps")
+            "xarita" to listOf("maps"),
+            "vatsap" to listOf("whatsapp"),
+            "aka" to listOf("aka")
         )
         for ((uzKey, engList) in aliases) {
             if (query.contains(uzKey) && engList.any { label.contains(it) || pkg.contains(it) }) {
@@ -374,15 +411,23 @@ class DeviceCommandExecutor(private val context: Context) {
     }
 
     private fun normalizeUzbekTarget(raw: String): String {
-        return raw.trim()
-            .lowercase()
-            .removeSuffix("ni")
-            .removeSuffix("ga")
-            .removeSuffix("ka")
-            .removeSuffix("qa")
-            .removeSuffix("da")
-            .removeSuffix("dan")
-            .removeSuffix("'")
-            .trim()
+        var out = raw.trim().lowercase()
+        val suffixes = listOf(
+            "ilovasidan", "ilovasini", "ilovasiga", "ilovada", "ilova",
+            "dasturidan", "dasturini", "dasturiga", "dastur",
+            "dan", "ni", "ga", "ka", "qa", "da", "'"
+        )
+        var changed = true
+        while (changed) {
+            changed = false
+            for (s in suffixes) {
+                if (out.endsWith(s) && out.length > s.length + 1) {
+                    out = out.removeSuffix(s).trim()
+                    changed = true
+                    break
+                }
+            }
+        }
+        return out
     }
 }

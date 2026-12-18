@@ -87,6 +87,18 @@ data class WakeAudioDetection(
     val directIntent: ParsedDeviceIntent? = null
 )
 
+data class UiAgentDecision(
+    val status: String,
+    val action: String,
+    val nodeId: Int = -1,
+    val xNorm: Int = -1,
+    val yNorm: Int = -1,
+    val text: String = "",
+    val submitAfterType: Boolean = false,
+    val stepNoteUz: String = "",
+    val finalReplyUz: String = ""
+)
+
 class SadoAiService {
 
     private val commandSchema = Schema.obj(
@@ -120,12 +132,14 @@ class SadoAiService {
                     "DND_OFF",
                     "CREATE_PLAN",
                     "ANALYZE_SCREEN",
+                    "DESCRIBE_SCREEN",
+                    "UI_AGENT_TASK",
                     "AI_CHAT"
                 ),
                 description = "Exact device or assistant action matching the user's Uzbek or multilingual voice command"
             ),
             "target" to Schema.string(description = "App name, contact name/number, or goal topic if applicable"),
-            "messageBody" to Schema.string(description = "Message body for SEND_MESSAGE if provided"),
+            "messageBody" to Schema.string(description = "Message body for SEND_MESSAGE or full multi-step goal for UI_AGENT_TASK"),
             "numericValue" to Schema.integer(description = "Volume percentage 0..100 for VOLUME_SET, otherwise -1"),
             "uzbekReply" to Schema.string(description = "Short, natural Uzbek response confirming action or answering briefly")
         ),
@@ -164,12 +178,14 @@ class SadoAiService {
                     "DND_OFF",
                     "CREATE_PLAN",
                     "ANALYZE_SCREEN",
+                    "DESCRIBE_SCREEN",
+                    "UI_AGENT_TASK",
                     "AI_CHAT"
                 ),
                 description = "Action matching the spoken command"
             ),
             "target" to Schema.string(description = "App name, contact name/number, or goal topic"),
-            "messageBody" to Schema.string(description = "Message body if applicable"),
+            "messageBody" to Schema.string(description = "Message body or full multi-step goal for UI_AGENT_TASK"),
             "numericValue" to Schema.integer(description = "Volume percentage 0..100 or -1"),
             "uzbekReply" to Schema.string(description = "Short, natural, friendly Uzbek reply (1-2 crisp sentences)")
         ),
@@ -210,12 +226,14 @@ class SadoAiService {
                     "DND_OFF",
                     "CREATE_PLAN",
                     "ANALYZE_SCREEN",
+                    "DESCRIBE_SCREEN",
+                    "UI_AGENT_TASK",
                     "AI_CHAT"
                 ),
                 description = "If commandText is present, exact action matching the command"
             ),
             "target" to Schema.string(description = "App name, contact, or plan topic if applicable"),
-            "messageBody" to Schema.string(description = "Message body if applicable"),
+            "messageBody" to Schema.string(description = "Message body or full multi-step goal for UI_AGENT_TASK"),
             "numericValue" to Schema.integer(description = "Volume percentage 0..100 or -1"),
             "uzbekReply" to Schema.string(description = "Short natural Uzbek reply (1-2 crisp sentences) confirming action or answering the spoken question")
         ),
@@ -277,23 +295,55 @@ class SadoAiService {
         )
     )
 
+    private val uiAgentStepSchema = Schema.obj(
+        properties = mapOf(
+            "status" to Schema.enumeration(
+                values = listOf("CONTINUE", "DONE", "FAILED", "NEED_USER"),
+                description = "CONTINUE to execute one action and observe next screen, DONE when full goal is visibly completed (e.g. message actually sent or target opened), FAILED if impossible, NEED_USER if password/2FA/payment confirmation required"
+            ),
+            "action" to Schema.enumeration(
+                values = listOf(
+                    "OPEN_APP",
+                    "TAP_NODE",
+                    "TAP_COORDS",
+                    "TYPE_TEXT",
+                    "PRESS_IME_SEND",
+                    "SCROLL_DOWN",
+                    "SCROLL_UP",
+                    "NAV_BACK",
+                    "NAV_HOME",
+                    "WAIT",
+                    "NONE"
+                ),
+                description = "Exact Android UI action to take on this step"
+            ),
+            "nodeId" to Schema.integer(description = "Exact [id] from UI nodes list if tapping or typing into a listed node, otherwise -1"),
+            "xNorm" to Schema.integer(description = "Normalized horizontal coordinate 0..1000 for tap/focus fallback"),
+            "yNorm" to Schema.integer(description = "Normalized vertical coordinate 0..1000 for tap/focus fallback"),
+            "text" to Schema.string(description = "Text to type for TYPE_TEXT, or app name for OPEN_APP"),
+            "submitAfterType" to Schema.boolean(description = "True if typing in a Search box that needs IME Search/Enter immediately; FALSE when typing a chat message if you should inspect/tap the Send button next or if send icon appears after typing"),
+            "stepNoteUz" to Schema.string(description = "Very short Uzbek description of current visual observation & action (e.g. 'Qidiruv tugmasi bosilmoqda')"),
+            "finalReplyUz" to Schema.string(description = "Natural Uzbek summary when DONE, FAILED, or NEED_USER")
+        ),
+        optionalProperties = listOf("nodeId", "xNorm", "yNorm", "text", "submitAfterType", "finalReplyUz")
+    )
+
     private val fastCommandSystemPrompt: Content = content {
         text(
             """
-            Siz 'Sado AI' — o'zbek tilini mukammal tushunadigan tezkor Android ovozli yordamchisi va telefon boshqaruvchisisiz.
+            Siz 'Sado AI' — o'zbek tilini mukammal tushunadigan tezkor Android ovozli agent va telefon boshqaruvchisisiz.
             Foydalanuvchi o'zbek tilida (lotin, kirill yoki aralash shevada) gapirsa yoki yozsa, uni darhol aniq JSON actionType ga ajrating:
-            - Ilovani ochish ("telegramni och", "instagramga kir", "youtube och"): OPEN_APP, target="Telegram" / "Instagram" / "YouTube"
-            - Qo'ng'iroq qilish ("akamga qo'ng'iroq qil", "90 123 45 67 ga tel qil"): CALL_CONTACT, target="akam" / "901234567"
-            - Xabar yuborish ("onamga salom deb xabar yoz"): SEND_MESSAGE, target="onam", messageBody="Assalomu alaykum, yaxshimisiz?"
-            - Reels/TikTok/Shorts o'tkazish ("reelsni o'tkaz", "keyingisi", "pastga sur"): REELS_NEXT; ("oldingi reels", "orqaga qaytar"): REELS_PREVIOUS
-            - Ovoz boshqaruvi ("ovozni pasaytir", "kamaytir"): VOLUME_DOWN; ("balandlat", "ko'tar"): VOLUME_UP; ("ovozni o'chir"): VOLUME_MUTE; ("ovozni 40 foiz qil"): VOLUME_SET, numericValue=40
-            - Samalyot rejimi: AIRPLANE_MODE; Wi-Fi: WIFI_SETTINGS; Bluetooth: BLUETOOTH_SETTINGS; Yorug'lik: DISPLAY_BRIGHTNESS
-            - Chiroq ("chiroqni yoq", "fonar"): FLASHLIGHT_ON / FLASHLIGHT_OFF
-            - Bezovta qilmang: DND_ON / DND_OFF
-            - Tizim tugmalari ("orqaga qayt"): NAV_BACK; ("bosh ekran"): NAV_HOME; ("ekranni qulfla"): LOCK_SCREEN; ("bildirishnomalar"): OPEN_NOTIFICATIONS
+            - Ko'p bosqichli ilova ichidagi vazifa ("aka ilovasidan ergashevni top va unga salom deb yoz", "telegramdan azizga xabar yoz", "whatsappda ... yoz", "youtube dan ... qo'y", "ekrandagi ... bos"): UI_AGENT_TASK, target=ilova nomi (bo'lmasa ""), messageBody=to'liq buyruq matni!
+            - Faqat bitta ilovani ochish ("telegramni och", "aka ilovasini och"): OPEN_APP, target="Telegram" / "Aka"
+            - Oddiy SMS yoki qo'ng'iroq: ("akamga qo'ng'iroq qil"): CALL_CONTACT; ("90 123 45 67 ga sms yoz"): SEND_MESSAGE
+            - Reels/TikTok/Shorts o'tkazish: REELS_NEXT / REELS_PREVIOUS
+            - Ovoz boshqaruvi: VOLUME_DOWN / VOLUME_UP / VOLUME_MUTE / VOLUME_UNMUTE / VOLUME_SET
+            - Sozlamalar & Chiroq: AIRPLANE_MODE, WIFI_SETTINGS, BLUETOOTH_SETTINGS, DISPLAY_BRIGHTNESS, FLASHLIGHT_ON/OFF, DND_ON/OFF
+            - Tizim tugmalari: NAV_BACK, NAV_HOME, LOCK_SCREEN, OPEN_NOTIFICATIONS
             - Kunlik reja tuzish ("bugun uchun reja tuz"): CREATE_PLAN, target=foydalanuvchi matni
-            - Ekranni tahlil/tarjima qilish ("ekranni tarjima qil"): ANALYZE_SCREEN
-            - Umumiy savol yoki suhbat bo'lsa: AI_CHAT va uzbekReply da juda qisqa, tabiiy o'zbekcha (lotin) javob bering.
+            - Ekranni Google Lens uslubida tarjima qilish ("ekranni tarjima qil"): ANALYZE_SCREEN
+            - Ekranni ko'rish va tushuntirish ("ekranda nima bor", "ekranni tushuntir", "bu nima", "ekrandagi xabarni o'qib ber"): DESCRIBE_SCREEN, target=foydalanuvchi savoli
+            - Umumiy savol yoki suhbat: AI_CHAT va uzbekReply da juda qisqa, tabiiy o'zbekcha javob bering.
             """.trimIndent()
         )
     }
@@ -475,6 +525,30 @@ class SadoAiService {
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
             },
             systemInstruction = generalSystemPrompt
+        )
+    }
+
+    private val uiAgentPrimary by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = uiAgentStepSchema
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+            }
+        )
+    }
+
+    private val uiAgentFallback by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = uiAgentStepSchema
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            }
         )
     }
 
@@ -800,14 +874,49 @@ class SadoAiService {
             return ParsedDeviceIntent("LOCK_SCREEN", uzbekReply = "Ekran qulflandi.")
         }
 
-        if (text.contains("ekranni tarjima") || text.contains("ekranni o'qi") || text.contains("ekranni tahlil")) {
+        if (text.contains("ekranni tarjima")) {
             return ParsedDeviceIntent("ANALYZE_SCREEN", uzbekReply = "Ekran tarjima qilinmoqda.")
+        }
+        if (text.contains("ekranda nima") || text.contains("ekranimda nima") ||
+            text.contains("ekranni tushuntir") || text.contains("ekranni ko'r") ||
+            text.contains("ekranni o'qi") || text.contains("ekranni tahlil")
+        ) {
+            return ParsedDeviceIntent("DESCRIBE_SCREEN", target = raw, uzbekReply = "Ekranni ko'rib tushuntirmoqdaman.")
         }
         if (text.contains("reja tuz") || text.contains("kunlik reja")) {
             return ParsedDeviceIntent("CREATE_PLAN", target = raw, uzbekReply = "Kunlik reja tuzilmoqda.")
         }
 
-        val openMatch = Regex("^([a-z0-9\\s'_-]{2,28}?)\\s*(?:ni|ga)?\\s*(?:och|oching|kir|kiring)$").find(text)
+        // Detect multi-step in-app agent tasks like:
+        // "aka ilovasidan ergashevni top va unga salom deb yoz"
+        val appMention = Regex(
+            "(?:^|\\s)([a-z0-9'_-]{2,20})\\s*(?:ilovasidan|ilovasini|ilovasiga|ilova|dasturidan|dasturidan|dan|da)\\b"
+        ).find(text)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val hasMultiStepVerb = listOf(
+            "top", "qidir", "izla", "yoz", "yubor", "jo'nat", "jonat", "bos", "chat", "qo'y", "qoy"
+        ).any { text.contains(it) }
+        val isKnownMessenger = listOf("aka", "telegram", "whatsapp", "vatsap", "instagram", "messenger", "viber")
+            .any { text.contains(it) }
+        if ((appMention.isNotBlank() && hasMultiStepVerb && !text.contains("sms")) ||
+            (isKnownMessenger && (text.contains("yoz") || text.contains("yubor") || text.contains("top") || text.contains("qidir")))
+        ) {
+            val guessedTarget = when {
+                text.contains("telegram") -> "Telegram"
+                text.contains("whatsapp") || text.contains("vatsap") -> "WhatsApp"
+                text.contains("instagram") -> "Instagram"
+                text.contains("youtube") -> "YouTube"
+                text.contains("aka") -> "Aka"
+                else -> appMention
+            }
+            return ParsedDeviceIntent(
+                actionType = "UI_AGENT_TASK",
+                target = guessedTarget,
+                messageBody = raw.trim(),
+                uzbekReply = "Vazifani bajarishga kirishdim."
+            )
+        }
+
+        val openMatch = Regex("^([a-z0-9\\s'_-]{2,28}?)\\s*(?:ni|ga|ilovasini|ilovasiga)?\\s*(?:och|oching|kir|kiring)$").find(text)
         if (openMatch != null) {
             val appName = openMatch.groupValues[1].trim()
             if (appName.isNotBlank() && !appName.contains("chiroq") && !appName.contains("ovoz") && !appName.contains("rejim")) {
@@ -816,6 +925,112 @@ class SadoAiService {
         }
 
         return null
+    }
+
+    suspend fun decideNextUiAgentStep(
+        goal: String,
+        stepIndex: Int,
+        maxSteps: Int,
+        activePackage: String,
+        isKeyboardVisible: Boolean,
+        keyboardHints: String,
+        uiNodesSummary: String,
+        installedAppsSummary: String,
+        historyLines: List<String>,
+        screenshot: Bitmap?
+    ): UiAgentDecision {
+        val historyBlock = if (historyLines.isEmpty()) {
+            "Hali hech qanday qadam bajarilmagan."
+        } else {
+            historyLines.takeLast(8).joinToString("\n")
+        }
+        val promptText = """
+            Siz Android telefonni ko'ra oladigan va to'liq boshqara oladigan avtonom AI agentsiz.
+            Foydalanuvchi vazifasi: "$goal"
+            Joriy qadam: $stepIndex / $maxSteps
+            Ochiq ilova paketi: ${activePackage.ifBlank { "noma'lum" }}
+            Klaviatura ochiqmi: $isKeyboardVisible ${if (keyboardHints.isNotBlank()) "(Tugmalar: $keyboardHints)" else ""}
+            O'rnatilgan ilovalardan namuna: $installedAppsSummary
+
+            Oldingi qadamlar:
+            $historyBlock
+
+            Ekrandagi Accessibility UI elementlari (0..1000 koordinatada):
+            ${uiNodesSummary.ifBlank { "(Node daraxti bo'sh — rasmga qarab TAP_COORDS / TYPE_TEXT ishlating)" }}
+
+            QOIDALAR:
+            1. Agar kerakli ilova hali ochilmagan bo'lsa (masalan Sado AI yoki Launcher ochiq bo'lsa) — OPEN_APP bilan ilova nomini bering.
+            2. Aka/Telegram/WhatsApp da odam topish uchun: avval yuqoridagi Qidiruv (lupa/Search) tugmasini bosing (TAP_NODE yoki rasmga qarab TAP_COORDS). Keyin TYPE_TEXT bilan kontakt/chat ismini yozing (submitAfterType=true). Natija chiqganda chat qatorini bosing.
+            3. Chat ichiga kirgandan keyin: xabar yozish maydonini (Message/Xabar EditText) topib TYPE_TEXT bilan kerakli matnni yozing (submitAfterType=false — chunki matn yozilgandan keyin o'ng pastdagi Yuborish/Send samolyotcha tugmasi paydo bo'ladi!). Keyingi qadamda Send tugmasini bosing (TAP_NODE, TAP_COORDS, yoki PRESS_IME_SEND).
+            4. Xabar chindan yuborilgani chat ekranida ko'rinsagina status="DONE" qiling va finalReplyUz da o'zbekcha xabar bering.
+            5. Hech qachon to'lov, o'chirish yoki parol kiritish kabi xavfli amallarni tasdiqlamang — NEED_USER qaytaring.
+        """.trimIndent()
+
+        val prompt = content {
+            if (screenshot != null) {
+                image(screenshot)
+            }
+            text(promptText)
+        }
+
+        val jsonString = runWithFallback(uiAgentPrimary, uiAgentFallback) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { buffer.append(it) }
+            }
+            buffer.toString()
+        }
+        if (jsonString.isBlank()) {
+            return UiAgentDecision(
+                status = "FAILED",
+                action = "NONE",
+                stepNoteUz = "AI javob bermadi",
+                finalReplyUz = "Ekranni tahlil qilib bo'lmadi."
+            )
+        }
+        val json = JSONObject(jsonString)
+        return UiAgentDecision(
+            status = json.optString("status", "FAILED"),
+            action = json.optString("action", "NONE"),
+            nodeId = json.optInt("nodeId", -1),
+            xNorm = json.optInt("xNorm", -1),
+            yNorm = json.optInt("yNorm", -1),
+            text = json.optString("text", ""),
+            submitAfterType = json.optBoolean("submitAfterType", false),
+            stepNoteUz = json.optString("stepNoteUz", "").trim(),
+            finalReplyUz = json.optString("finalReplyUz", "").trim()
+        )
+    }
+
+    suspend fun describeCurrentScreen(
+        userQuestion: String,
+        activePackage: String,
+        uiNodesSummary: String,
+        screenshot: Bitmap?
+    ): String {
+        val prompt = content {
+            if (screenshot != null) {
+                image(screenshot)
+            }
+            text(
+                """
+                Foydalanuvchi joriy Android ekrani haqida so'rayapti: "$userQuestion"
+                Ochiq ilova paketi: ${activePackage.ifBlank { "noma'lum" }}
+                Ekrandagi matn elementlari:
+                ${uiNodesSummary.take(2600)}
+
+                Rasm va UI elementlariga qarab ekranda nima borligini aniq, tushunarli va lo'nda o'zbek (lotin) tilida 2-4 gapda tushuntiring. Agar suhbat/xabar bo'lsa mazmunini ayting.
+                """.trimIndent()
+            )
+        }
+        val result = runWithFallback(generalFallback, generalPrimary) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { buffer.append(it) }
+            }
+            buffer.toString()
+        }
+        return result.trim().ifBlank { "Ekranni tahlil qilib bo'lmadi." }
     }
 
     fun streamUzbekResponse(prompt: String): Flow<String> = flow {

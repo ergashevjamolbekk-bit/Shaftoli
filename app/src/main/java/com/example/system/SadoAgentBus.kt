@@ -60,6 +60,9 @@ object SadoAgentBus {
     private val _appMicBusy = MutableStateFlow(false)
     val appMicBusy: StateFlow<Boolean> = _appMicBusy.asStateFlow()
 
+    private val _isAgentRunning = MutableStateFlow(false)
+    val isAgentRunning: StateFlow<Boolean> = _isAgentRunning.asStateFlow()
+
     // One-shot SharedFlows (replay = 0) so stale close/lens/reveal triggers never replay on Activity recreate
     private val _geminiRevealEvents = MutableSharedFlow<Long>(extraBufferCapacity = 8)
     val geminiRevealEvents: SharedFlow<Long> = _geminiRevealEvents.asSharedFlow()
@@ -200,6 +203,10 @@ object SadoAgentBus {
 
     fun setAppMicBusy(busy: Boolean) {
         _appMicBusy.value = busy
+    }
+
+    fun setAgentRunning(running: Boolean) {
+        _isAgentRunning.value = running
     }
 
     fun triggerGeminiReveal() {

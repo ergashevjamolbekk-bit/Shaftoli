@@ -24,6 +24,7 @@ import com.example.system.ParsedDeviceIntent
 import com.example.system.SadoAccessibilityService
 import com.example.system.SadoAgentBus
 import com.example.system.SadoTtsManager
+import com.example.system.SadoUiAgentExecutor
 import com.example.system.SadoVoiceEngine
 import com.example.system.SadoWakeService
 import com.example.system.VoicePrintAnalyzer
@@ -141,6 +142,14 @@ class SadoViewModel(
 
     private val _copilotState = MutableStateFlow(CopilotUiState())
     val copilotState: StateFlow<CopilotUiState> = _copilotState.asStateFlow()
+
+    private val uiAgentExecutor by lazy {
+        SadoUiAgentExecutor(
+            context = commandExecutor.appContext,
+            aiService = aiService,
+            commandExecutor = commandExecutor
+        )
+    }
 
     init {
         viewModelScope.launch {
@@ -325,6 +334,67 @@ class SadoViewModel(
                             false
                         )
                     }
+                }
+
+                "DESCRIBE_SCREEN" -> {
+                    val outcome = uiAgentExecutor.describeActiveScreen(parsed.target.ifBlank { utterance })
+                    val reply = outcome.statusMessage
+                    _voiceState.update {
+                        it.copy(
+                            isProcessing = false,
+                            aiReplyText = reply,
+                            actionStatusBadge = "Ekran Ko'rish AI",
+                            actionExecuted = outcome.executed,
+                            requiresAccessibility = outcome.requiresAccessibility
+                        )
+                    }
+                    SadoAgentBus.showSubtitle("Sado AI", reply, isUser = false, autoClearMs = 7000L)
+                    if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
+                        voiceEngine.speak(reply)
+                    }
+                    repository.logCommand(
+                        currentUserId,
+                        utterance,
+                        "DESCRIBE_SCREEN",
+                        reply,
+                        outcome.executed
+                    )
+                }
+
+                "UI_AGENT_TASK" -> {
+                    val goal = parsed.messageBody.ifBlank { utterance }
+                    _voiceState.update {
+                        it.copy(
+                            aiReplyText = "Avtonom agent ishga tushdi: $goal",
+                            actionStatusBadge = "Android UI Agent",
+                            actionExecuted = true
+                        )
+                    }
+                    val outcome = uiAgentExecutor.runAutonomousTask(
+                        goal = goal,
+                        appHint = parsed.target
+                    )
+                    val reply = outcome.statusMessage.ifBlank { parsed.uzbekReply }
+                    _voiceState.update {
+                        it.copy(
+                            isProcessing = false,
+                            aiReplyText = reply,
+                            actionStatusBadge = "Android UI Agent",
+                            actionExecuted = outcome.executed,
+                            requiresAccessibility = outcome.requiresAccessibility
+                        )
+                    }
+                    SadoAgentBus.showSubtitle("Sado AI", reply, isUser = false, autoClearMs = 6500L)
+                    if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
+                        voiceEngine.speak(reply)
+                    }
+                    repository.logCommand(
+                        currentUserId,
+                        utterance,
+                        "UI_AGENT_TASK",
+                        reply,
+                        outcome.executed
+                    )
                 }
 
                 "AI_CHAT" -> {

@@ -137,8 +137,10 @@ fun VoiceHubScreen(
     val partialTranscript by viewModel.voiceEngine.partialTranscript.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.voiceEngine.isSpeaking.collectAsStateWithLifecycle()
     val speechError by viewModel.voiceEngine.speechError.collectAsStateWithLifecycle()
+    val dictationPausedNotice by viewModel.voiceEngine.dictationPausedNotice.collectAsStateWithLifecycle()
     val ttsStatusHint by viewModel.voiceEngine.ttsStatusHint.collectAsStateWithLifecycle()
     val isVoicePaused by SadoAgentBus.isVoicePaused.collectAsStateWithLifecycle()
+    val isAgentRunning by SadoAgentBus.isAgentRunning.collectAsStateWithLifecycle()
     val wakeRunning by SadoWakeService.isRunning.collectAsStateWithLifecycle()
     val accConnected by SadoAccessibilityService.isConnected.collectAsStateWithLifecycle()
     val accEnabledInSettings by SadoAccessibilityService.isEnabledInSettings.collectAsStateWithLifecycle()
@@ -175,10 +177,11 @@ fun VoiceHubScreen(
 
     val quickCommands = remember {
         listOf(
+            "Aka ilovasidan Ergashevni top va unga salom deb yoz",
+            "Ekranda nima bor?",
             "Telegramni och",
             "Reelsni o'tkaz",
             "Ovozni pasaytir",
-            "Samalyot rejimi",
             "Chiroqni yoq",
             "Bugun uchun reja tuz"
         )
@@ -355,10 +358,12 @@ fun VoiceHubScreen(
                     Text(
                         text = when {
                             isVoicePaused -> "Pauzada — davom ettirish uchun bosing"
-                            isListening -> "Tinglayapman... Gapiring (pauza uchun bosing)"
+                            isAgentRunning -> "Avtonom Android Agent ekranni boshqarmoqda..."
+                            isListening -> "Tinglayapman... Gapiring (10s jimlikda pauza)"
                             isTranscribing -> "O'zbekcha nutq aniqlanmoqda..."
                             voiceState.isProcessing -> "Sado AI bajarilmoqda..."
                             isSpeaking -> "HD ovozda javob berilmoqda (pauza uchun bosing)"
+                            dictationPausedNotice != null -> "Diktafon pauzada — «${prefs.wakeWord}» deng"
                             else -> "Gapirish uchun bosing yoki «${prefs.wakeWord}» deng"
                         },
                         style = MaterialTheme.typography.titleMedium,
@@ -386,6 +391,23 @@ fun VoiceHubScreen(
                                 text = "“$partialTranscript”",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    if (dictationPausedNotice != null && !isListening && !isTranscribing) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = dictationPausedNotice.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                             )
                         }
