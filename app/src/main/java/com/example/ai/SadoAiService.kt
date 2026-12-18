@@ -390,7 +390,7 @@ class SadoAiService {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = audioCommandSchema
-                maxOutputTokens = 2048
+                maxOutputTokens = 512
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
             },
             systemInstruction = fastCommandSystemPrompt
@@ -403,7 +403,7 @@ class SadoAiService {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = audioCommandSchema
-                maxOutputTokens = 4096
+                maxOutputTokens = 1024
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
             },
             systemInstruction = fastCommandSystemPrompt
@@ -416,7 +416,7 @@ class SadoAiService {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = wakeAudioSchema
-                maxOutputTokens = 1024
+                maxOutputTokens = 384
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
             }
         )
@@ -428,7 +428,7 @@ class SadoAiService {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = wakeAudioSchema
-                maxOutputTokens = 2048
+                maxOutputTokens = 1024
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
             }
         )

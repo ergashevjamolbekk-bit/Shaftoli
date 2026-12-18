@@ -249,7 +249,7 @@ class SadoWakeService : Service() {
         if (isVoicePaused) return
         val now = System.currentTimeMillis()
         if (now < wakeTriggerCooldownUntil) return
-        wakeTriggerCooldownUntil = now + 2_000L
+        wakeTriggerCooldownUntil = now + 1_600L
         _lastWakeTimestamp.value = now
 
         playActivationChime()
@@ -263,14 +263,12 @@ class SadoWakeService : Service() {
             executeBackgroundVoiceCommand(commandText, directIntent)
         } else if (SadoAgentBus.mainAppInForeground.value) {
             launchMainAppWithGemini(commandText = null)
-        } else if (SadoAccessibilityService.isConnected.value && SadoAgentBus.floatingOrbEnabled.value) {
-            startActiveCommandCapture()
         } else {
-            launchMainAppWithGemini(commandText = null)
+            startActiveCommandCapture(playChime = false)
         }
     }
 
-    private fun startActiveCommandCapture() {
+    private fun startActiveCommandCapture(playChime: Boolean = true) {
         if (isStopping || appMicBusy || isVoicePaused) return
         activeCaptureJob?.cancel()
         SadoAudioCaptureManager.requestPreemptWake()
@@ -279,57 +277,74 @@ class SadoWakeService : Service() {
 
         isCapturingActiveCommand = true
         SadoTtsManager.stop()
-        playActivationChime()
+        if (playChime) {
+            playActivationChime()
+        }
 
         SadoAgentBus.triggerGeminiReveal()
-        SadoAgentBus.setOrbMode(AgentOrbMode.LISTENING)
-        SadoAgentBus.showSubtitle("Sado AI", "Eshitaman, gapiring...", isUser = false, autoClearMs = 9500L)
 
         activeCaptureJob = serviceScope.launch {
             try {
-                // Let 75ms activation chime finish so it doesn't enter mic noise calibration
-                delay(100L)
-                val clip = SadoAudioCaptureManager.captureActiveSpeech(
-                    maxDurationMs = 11_000L,
-                    silenceAutoStopMs = 700L,
-                    noSpeechTimeoutMs = 10_000L,
-                    shouldStop = { isStopping || isVoicePaused || appMicBusy },
-                    onRms = { level -> SadoAgentBus.setRmsLevel(level) }
-                )
+                // Let short activation chime finish cleanly before opening mic
+                delay(if (playChime) 95L else 40L)
+                var firstTurn = true
 
-                SadoAgentBus.setRmsLevel(0f)
-                if (isVoicePaused || !clip.hadSpeech) {
-                    if (!isVoicePaused) {
+                while (isActive && !isStopping && !isVoicePaused && !appMicBusy) {
+                    SadoAgentBus.setOrbMode(AgentOrbMode.LISTENING)
+                    SadoAgentBus.showSubtitle(
+                        "Sado AI",
+                        if (firstTurn) "Eshitaman, gapiring..." else "Davom eting, tinglayapman...",
+                        isUser = false,
+                        autoClearMs = 9500L
+                    )
+                    firstTurn = false
+
+                    val clip = SadoAudioCaptureManager.captureActiveSpeech(
+                        maxDurationMs = 11_000L,
+                        silenceAutoStopMs = 400L,
+                        noSpeechTimeoutMs = 10_000L,
+                        shouldStop = { isStopping || isVoicePaused || appMicBusy },
+                        onRms = { level -> SadoAgentBus.setRmsLevel(level) }
+                    )
+
+                    SadoAgentBus.setRmsLevel(0f)
+                    if (isStopping || isVoicePaused || appMicBusy) break
+
+                    if (!clip.hadSpeech) {
                         val msg = if (clip.timedOutNoSpeech) {
                             "10 soniya gapirilmadi — diktafon pauzada. «$wakeWord» deb chaqiring"
                         } else {
                             "Ovoz eshitilmadi"
                         }
                         SadoAgentBus.showSubtitle("Sado AI", msg, isUser = false, autoClearMs = 3400L)
+                        break
                     }
-                    return@launch
-                }
 
-                val (speakerOk, matchPct) = SadoAgentBus.verifySpeakerIfEnforced(clip.pcmSamples)
-                if (!speakerOk) {
-                    SadoAgentBus.showSubtitle(
-                        "Sado AI",
-                        "Ovoz mos kelmadi (${matchPct ?: 0}%) — rad etildi",
-                        isUser = false,
-                        autoClearMs = 3000L
-                    )
-                    return@launch
-                }
+                    val (speakerOk, matchPct) = SadoAgentBus.verifySpeakerIfEnforced(clip.pcmSamples)
+                    if (!speakerOk) {
+                        SadoAgentBus.showSubtitle(
+                            "Sado AI",
+                            "Ovoz mos kelmadi (${matchPct ?: 0}%) — rad etildi",
+                            isUser = false,
+                            autoClearMs = 2600L
+                        )
+                        delay(180L)
+                        continue
+                    }
 
-                SadoAgentBus.setOrbMode(AgentOrbMode.PROCESSING)
-                val result = aiService.transcribeAndParseVoiceAudio(clip.wavBytes)
-                if (result.transcript.isBlank()) {
-                    SadoAgentBus.showSubtitle("Sado AI", "Buyruq tushunarsiz bo'ldi", isUser = false, autoClearMs = 2200L)
-                    return@launch
-                }
+                    SadoAgentBus.setOrbMode(AgentOrbMode.PROCESSING)
+                    val result = aiService.transcribeAndParseVoiceAudio(clip.wavBytes)
+                    if (result.transcript.isBlank()) {
+                        SadoAgentBus.showSubtitle("Sado AI", "Tushunarsiz bo'ldi, qaytadan ayting...", isUser = false, autoClearMs = 2200L)
+                        delay(160L)
+                        continue
+                    }
 
-                SadoAgentBus.showSubtitle("Siz", result.transcript, isUser = true, autoClearMs = 5200L)
-                executeBackgroundParsedIntent(result.transcript, result.intent)
+                    SadoAgentBus.showSubtitle("Siz", result.transcript, isUser = true, autoClearMs = 5200L)
+                    val keepActiveLoop = executeBackgroundParsedIntent(result.transcript, result.intent)
+                    if (!keepActiveLoop) break
+                    delay(180L)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -339,12 +354,7 @@ class SadoWakeService : Service() {
                 SadoAudioCaptureManager.clearPreemptWake()
                 isCapturingActiveCommand = false
                 SadoAgentBus.setRmsLevel(0f)
-                var waitedMs = 0L
-                while (SadoTtsManager.isSpeaking.value && waitedMs < 14_000L && !isVoicePaused && !isStopping) {
-                    delay(250L)
-                    waitedMs += 250L
-                }
-                delay(250L)
+                delay(160L)
                 if (!isStopping && !appMicBusy && !isVoicePaused) {
                     SadoAgentBus.setOrbMode(AgentOrbMode.WAKE_STANDBY)
                     ensureWakeLoopRunning()
@@ -360,37 +370,60 @@ class SadoWakeService : Service() {
         preParsedIntent: ParsedDeviceIntent? = null
     ) {
         if (isVoicePaused) return
+        activeCaptureJob?.cancel()
+        SadoAudioCaptureManager.requestPreemptWake()
+        wakeLoopJob?.cancel()
+        wakeLoopJob = null
+        isCapturingActiveCommand = true
+
         SadoAgentBus.setOrbMode(AgentOrbMode.PROCESSING)
         SadoAgentBus.showSubtitle("Siz", utterance, isUser = true, autoClearMs = 6000L)
 
-        serviceScope.launch {
+        activeCaptureJob = serviceScope.launch {
+            var keepFollowUp = false
             try {
                 val parsed = preParsedIntent ?: aiService.parseUzbekVoiceCommand(utterance)
                 if (!isVoicePaused) {
-                    executeBackgroundParsedIntent(utterance, parsed)
+                    keepFollowUp = executeBackgroundParsedIntent(utterance, parsed)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 Log.e(TAG, "Background command execution failed", t)
                 SadoAgentBus.showSubtitle("Sado AI", t.localizedMessage ?: "Xatolik yuz berdi", isUser = false, autoClearMs = 4000L)
+            } finally {
+                SadoAudioCaptureManager.clearPreemptWake()
+                isCapturingActiveCommand = false
+                SadoAgentBus.setRmsLevel(0f)
+                if (keepFollowUp && !isStopping && !appMicBusy && !isVoicePaused && !SadoAgentBus.mainAppInForeground.value) {
+                    delay(180L)
+                    startActiveCommandCapture(playChime = false)
+                } else if (!isStopping && !appMicBusy && !isVoicePaused) {
+                    SadoAgentBus.setOrbMode(AgentOrbMode.WAKE_STANDBY)
+                    ensureWakeLoopRunning()
+                } else if (isVoicePaused) {
+                    SadoAgentBus.setOrbMode(AgentOrbMode.PAUSED)
+                }
             }
         }
     }
 
-    private suspend fun executeBackgroundParsedIntent(utterance: String, parsed: ParsedDeviceIntent) {
-        if (isVoicePaused) return
+    /**
+     * Returns true if active follow-up voice listening should continue immediately after this command.
+     */
+    private suspend fun executeBackgroundParsedIntent(utterance: String, parsed: ParsedDeviceIntent): Boolean {
+        if (isVoicePaused) return false
         if (parsed.actionType == "ANALYZE_SCREEN" && SadoAccessibilityService.isConnected.value) {
             SadoAgentBus.requestScreenLensTranslation()
-            return
+            return false
         }
         if (parsed.actionType == "DESCRIBE_SCREEN") {
             val outcome = uiAgentExecutor.describeActiveScreen(parsed.target.ifBlank { utterance })
             val msg = outcome.statusMessage
             SadoAgentBus.setOrbMode(AgentOrbMode.SPEAKING)
             SadoAgentBus.showSubtitle("Sado AI", msg, isUser = false, autoClearMs = 7000L)
-            SadoTtsManager.speak(applicationContext, msg)
-            return
+            SadoTtsManager.speakAndAwait(applicationContext, msg)
+            return true
         }
         if (parsed.actionType == "UI_AGENT_TASK") {
             val outcome = uiAgentExecutor.runAutonomousTask(
@@ -400,12 +433,12 @@ class SadoWakeService : Service() {
             val msg = outcome.statusMessage.ifBlank { parsed.uzbekReply }
             SadoAgentBus.setOrbMode(AgentOrbMode.SPEAKING)
             SadoAgentBus.showSubtitle("Sado AI", msg, isUser = false, autoClearMs = 6000L)
-            SadoTtsManager.speak(applicationContext, msg)
-            return
+            SadoTtsManager.speakAndAwait(applicationContext, msg)
+            return true
         }
         if (parsed.actionType == "CREATE_PLAN" || parsed.actionType == "ANALYZE_SCREEN") {
             launchMainAppWithGemini(commandText = utterance)
-            return
+            return false
         }
 
         if (parsed.actionType == "AI_CHAT") {
@@ -420,16 +453,18 @@ class SadoWakeService : Service() {
                 }
                 replyBuilder.toString().ifBlank { "Tushundim." }
             }
-            if (isVoicePaused) return
+            if (isVoicePaused) return false
             SadoAgentBus.setOrbMode(AgentOrbMode.SPEAKING)
             SadoAgentBus.showSubtitle("Sado AI", finalReply, isUser = false, autoClearMs = 6500L)
-            SadoTtsManager.speak(applicationContext, finalReply)
+            SadoTtsManager.speakAndAwait(applicationContext, finalReply)
+            return true
         } else {
             val outcome = commandExecutor.execute(parsed)
             val msg = outcome.statusMessage.ifBlank { parsed.uzbekReply }
             SadoAgentBus.setOrbMode(AgentOrbMode.SPEAKING)
             SadoAgentBus.showSubtitle("Sado AI", msg, isUser = false, autoClearMs = 4500L)
-            SadoTtsManager.speak(applicationContext, msg)
+            SadoTtsManager.speakAndAwait(applicationContext, msg)
+            return true
         }
     }
 

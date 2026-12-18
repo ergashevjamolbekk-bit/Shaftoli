@@ -38,8 +38,7 @@ import kotlin.math.sqrt
 
 private const val TAG = "SadoTtsManager"
 private const val GEMINI_TTS_SAMPLE_RATE = 24_000
-private const val GEMINI_TTS_PRIMARY_MODEL = "gemini-3.8-flash-lite-tts"
-private const val GEMINI_TTS_FALLBACK_MODEL = "gemini-3.8-flash-tts"
+private const val GEMINI_TTS_MODEL = "gemini-3.1-flash-tts-preview"
 
 object SadoTtsManager {
 
@@ -258,11 +257,44 @@ object SadoTtsManager {
             activeSpeechJob = ttsScope.launch {
                 val spokenViaGemini = speakViaGeminiHdTts(cleanText, force)
                 if (!spokenViaGemini && (force || !SadoAgentBus.isVoicePaused.value)) {
-                    speakOfflineInternal(ctx, cleanText)
+                    _ttsStatusHint.value = "HD ovoz xizmati vaqtincha javob bermadi."
                 }
             }
         } else {
             speakOfflineInternal(ctx, cleanText)
+        }
+    }
+
+    suspend fun speakAndAwait(context: Context, text: String, force: Boolean = false) {
+        val ctx = context.applicationContext ?: context
+        appContext = ctx
+        if (text.isBlank()) return
+        if (!force && SadoAgentBus.isVoicePaused.value) return
+
+        val cleanText = cleanForSpeech(text)
+        if (cleanText.isBlank()) return
+
+        stopCurrentPlaybackOnly()
+
+        if (_geminiHdEnabled.value) {
+            _ttsStatusHint.value = null
+            val job = ttsScope.launch {
+                val spokenViaGemini = speakViaGeminiHdTts(cleanText, force)
+                if (!spokenViaGemini && (force || !SadoAgentBus.isVoicePaused.value)) {
+                    _ttsStatusHint.value = "HD ovoz xizmati vaqtincha javob bermadi."
+                }
+            }
+            activeSpeechJob = job
+            kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                job.join()
+            }
+        } else {
+            speakOfflineInternal(ctx, cleanText)
+            var waited = 0L
+            while (_isSpeaking.value && waited < 12_000L && (force || !SadoAgentBus.isVoicePaused.value)) {
+                kotlinx.coroutines.delay(100L)
+                waited += 100L
+            }
         }
     }
 
@@ -293,7 +325,6 @@ object SadoTtsManager {
         _activeLocaleLabel.value = "Gemini HD • $voiceName"
 
         val explicitLanguage = if (localeTag == TtsLocaleOption.AUTO.tag || localeTag == TtsLocaleOption.UZBEK.tag) {
-            // Omit languageCode for AUTO/Uzbek so Gemini automatically applies native Northern Uzbek prosody
             null
         } else {
             localeTag
@@ -313,14 +344,15 @@ object SadoTtsManager {
         val prompt = content {
             text(
                 text = cleanText,
-                speechMetadata = SpeechMetadata(style = profile.stylePrompt)
+                speechMetadata = SpeechMetadata(
+                    style = "Fixed speaker voice $voiceName: ${profile.stylePrompt}"
+                )
             )
         }
 
-        val models = listOf(GEMINI_TTS_PRIMARY_MODEL, GEMINI_TTS_FALLBACK_MODEL)
-        for (modelName in models) {
+        repeat(2) { attempt ->
             try {
-                val success = streamModelAudioToTrack(modelName, config, prompt, force)
+                val success = streamModelAudioToTrack(GEMINI_TTS_MODEL, config, prompt, force)
                 if (success) {
                     _isSpeaking.value = false
                     SadoAgentBus.setRmsLevel(0f)
@@ -333,7 +365,7 @@ object SadoTtsManager {
                 restoreOrbAfterSpeech()
                 throw e
             } catch (t: Throwable) {
-                Log.w(TAG, "Gemini TTS ($modelName) failed: ${t.message}")
+                Log.w(TAG, "Gemini TTS ($GEMINI_TTS_MODEL, attempt=${attempt + 1}) failed: ${t.message}")
             }
         }
 
@@ -358,6 +390,7 @@ object SadoTtsManager {
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
+        val streamBuf = (minBuf * 4).coerceAtLeast(16_384)
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -373,7 +406,7 @@ object SadoTtsManager {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(minBuf)
+            .setBufferSizeInBytes(streamBuf)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 

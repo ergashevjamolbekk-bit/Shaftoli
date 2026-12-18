@@ -69,7 +69,10 @@ class SadoVoiceEngine(
         }
     }
 
-    fun startAudioCommandListening(onAudioResult: (AudioCommandResult) -> Unit) {
+    fun startAudioCommandListening(
+        keepAppMicBusyOnResult: Boolean = false,
+        onAudioResult: (AudioCommandResult) -> Unit
+    ) {
         val hasMic = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
@@ -92,11 +95,12 @@ class SadoVoiceEngine(
         SadoAgentBus.triggerGeminiReveal()
         _isListening.value = true
 
+        var handedOffToExecutor = false
         captureJob = engineScope.launch {
             try {
                 val clip = SadoAudioCaptureManager.captureActiveSpeech(
                     maxDurationMs = 11_000L,
-                    silenceAutoStopMs = 700L,
+                    silenceAutoStopMs = 400L,
                     noSpeechTimeoutMs = 10_000L,
                     shouldStop = { stopRequested || SadoAgentBus.isVoicePaused.value },
                     onRms = { level ->
@@ -168,6 +172,7 @@ class SadoVoiceEngine(
                     isUser = true,
                     autoClearMs = 5500L
                 )
+                handedOffToExecutor = keepAppMicBusyOnResult
                 onAudioResult(result)
             } catch (e: CancellationException) {
                 throw e
@@ -181,15 +186,17 @@ class SadoVoiceEngine(
                 _isTranscribing.value = false
                 _rmsLevel.value = 0f
                 SadoAgentBus.setRmsLevel(0f)
-                SadoAgentBus.setAppMicBusy(false)
-                if (!_isTranscribing.value && !isSpeaking.value) {
-                    SadoAgentBus.setOrbMode(
-                        when {
-                            SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
-                            SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
-                            else -> AgentOrbMode.IDLE
-                        }
-                    )
+                if (!handedOffToExecutor) {
+                    SadoAgentBus.setAppMicBusy(false)
+                    if (!_isTranscribing.value && !isSpeaking.value) {
+                        SadoAgentBus.setOrbMode(
+                            when {
+                                SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
+                                SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
+                                else -> AgentOrbMode.IDLE
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -271,6 +278,11 @@ class SadoVoiceEngine(
     fun speak(text: String) {
         if (text.isBlank()) return
         SadoTtsManager.speak(context, text)
+    }
+
+    suspend fun speakAndAwait(text: String) {
+        if (text.isBlank()) return
+        SadoTtsManager.speakAndAwait(context, text)
     }
 
     fun stopSpeaking() {

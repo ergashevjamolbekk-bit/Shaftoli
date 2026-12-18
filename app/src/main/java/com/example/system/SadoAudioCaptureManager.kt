@@ -81,7 +81,7 @@ object SadoAudioCaptureManager {
     @SuppressLint("MissingPermission")
     suspend fun captureActiveSpeech(
         maxDurationMs: Long = 11_000L,
-        silenceAutoStopMs: Long = 700L,
+        silenceAutoStopMs: Long = 400L,
         noSpeechTimeoutMs: Long = 10_000L,
         shouldStop: () -> Boolean = { false },
         onRms: (Float) -> Unit = {},
@@ -176,7 +176,7 @@ object SadoAudioCaptureManager {
 
                     val elapsed = now - startMs
                     if (elapsed >= maxDurationMs) break
-                    if (speechDetected && (now - speechStartMs) >= 320L && (now - lastVoiceMs) >= silenceAutoStopMs) {
+                    if (speechDetected && (now - speechStartMs) >= 260L && (now - lastVoiceMs) >= silenceAutoStopMs) {
                         break
                     }
                     if (!speechDetected && elapsed >= noSpeechTimeoutMs) {
@@ -306,7 +306,7 @@ object SadoAudioCaptureManager {
                             }
                             val burstDur = now - triggerTimeMs
                             val silenceDur = now - lastLoudMs
-                            if (burstDur >= 2_600L || (burstDur >= 700L && silenceDur >= 420L)) {
+                            if (burstDur >= 1_900L || (burstDur >= 500L && silenceDur >= 260L)) {
                                 break
                             }
                         }
@@ -360,7 +360,7 @@ object SadoAudioCaptureManager {
             i += window
         }
         if (firstVoiceIdx == -1 || lastVoiceIdx <= firstVoiceIdx) return samples
-        val padSamples = (CAPTURE_SAMPLE_RATE * 0.16f).toInt() // 160ms lead/trail context
+        val padSamples = (CAPTURE_SAMPLE_RATE * 0.11f).toInt() // 110ms compact lead/trail context
         val start = (firstVoiceIdx - padSamples).coerceAtLeast(0)
         val end = (lastVoiceIdx + padSamples).coerceAtMost(samples.size)
         if (end - start < CAPTURE_SAMPLE_RATE / 4) return samples

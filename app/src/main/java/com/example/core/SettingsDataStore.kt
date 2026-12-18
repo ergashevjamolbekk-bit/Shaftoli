@@ -30,7 +30,7 @@ enum class AiVoiceProfile(
         titleUz = "Sado Ayol (HD)",
         subtitleUz = "Mayin, tabiiy va tiniq ayol ovozi",
         geminiVoiceName = "Aoede",
-        stylePrompt = "warm, natural, crystal clear conversational Uzbek assistant",
+        stylePrompt = "consistent warm female voice speaking standard Uzbek (O'zbekcha) clearly and naturally at steady pace",
         pitch = 1.04f,
         speechRate = 0.98f,
         accentHex = 0xFF06B6D4
@@ -39,7 +39,7 @@ enum class AiVoiceProfile(
         titleUz = "Sado Erkak (HD)",
         subtitleUz = "Vazmin, ishonchli va chuqur ovoz",
         geminiVoiceName = "Charon",
-        stylePrompt = "calm, confident, clear deep voice",
+        stylePrompt = "consistent calm deep male voice speaking standard Uzbek (O'zbekcha) clearly and confidently",
         pitch = 0.88f,
         speechRate = 0.95f,
         accentHex = 0xFF6366F1
@@ -48,7 +48,7 @@ enum class AiVoiceProfile(
         titleUz = "Tezkor AI (HD)",
         subtitleUz = "Chaqqon, jo'shqin va jonli temp",
         geminiVoiceName = "Puck",
-        stylePrompt = "upbeat, energetic, crisp and clear voice",
+        stylePrompt = "consistent upbeat energetic voice speaking standard Uzbek (O'zbekcha) crisply and quickly",
         pitch = 1.0f,
         speechRate = 1.08f,
         accentHex = 0xFF10B981
@@ -57,7 +57,7 @@ enum class AiVoiceProfile(
         titleUz = "Sokin Ustoz (HD)",
         subtitleUz = "Aniq, dona-dona va muloyim nutq",
         geminiVoiceName = "Zephyr",
-        stylePrompt = "gentle, articulate, soothing and steady narrator",
+        stylePrompt = "consistent gentle articulate voice speaking standard Uzbek (O'zbekcha) calmly and clearly",
         pitch = 0.98f,
         speechRate = 0.92f,
         accentHex = 0xFFA855F7

@@ -151,6 +151,9 @@ class SadoViewModel(
         )
     }
 
+    @Volatile
+    private var keepConversationOpen = false
+
     init {
         viewModelScope.launch {
             settingsDataStore.preferencesFlow.collect { prefs ->
@@ -178,18 +181,23 @@ class SadoViewModel(
     }
 
     fun startVoiceCommandListening() {
+        keepConversationOpen = true
         SadoAgentBus.setVoicePaused(false)
-        voiceEngine.startAudioCommandListening { audioResult ->
+        voiceEngine.startAudioCommandListening(keepAppMicBusyOnResult = true) { audioResult ->
             handleTranscribedAudioResult(audioResult)
         }
     }
 
     fun stopVoiceListening() {
+        keepConversationOpen = false
         voiceEngine.stopListening()
     }
 
     fun toggleVoicePause() {
         val nextPaused = !SadoAgentBus.isVoicePaused.value
+        if (nextPaused) {
+            keepConversationOpen = false
+        }
         SadoAgentBus.setVoicePaused(nextPaused)
         if (nextPaused) {
             voiceEngine.stopListening()
@@ -207,6 +215,7 @@ class SadoViewModel(
                 isUser = false,
                 autoClearMs = 2000L
             )
+            startVoiceCommandListening()
         }
     }
 
@@ -233,7 +242,11 @@ class SadoViewModel(
         if (utterance.isBlank()) return
 
         viewModelScope.launch {
-            executeResolvedIntent(utterance = utterance, preParsedIntent = audioResult.intent)
+            executeResolvedIntent(
+                utterance = utterance,
+                preParsedIntent = audioResult.intent,
+                fromVoiceConversation = true
+            )
         }
     }
 
@@ -245,14 +258,20 @@ class SadoViewModel(
         SadoAgentBus.showSubtitle(speaker = "Siz", text = utterance, isUser = true, autoClearMs = 6000L)
 
         viewModelScope.launch {
-            executeResolvedIntent(utterance = utterance, preParsedIntent = null)
+            executeResolvedIntent(
+                utterance = utterance,
+                preParsedIntent = null,
+                fromVoiceConversation = false
+            )
         }
     }
 
     private suspend fun executeResolvedIntent(
         utterance: String,
-        preParsedIntent: ParsedDeviceIntent?
+        preParsedIntent: ParsedDeviceIntent?,
+        fromVoiceConversation: Boolean = false
     ) {
+        var resolvedActionType = preParsedIntent?.actionType.orEmpty()
         SadoAgentBus.setOrbMode(AgentOrbMode.PROCESSING)
         _voiceState.update {
             it.copy(
@@ -267,6 +286,7 @@ class SadoViewModel(
 
         try {
             val parsed = preParsedIntent ?: aiService.parseUzbekVoiceCommand(utterance)
+            resolvedActionType = parsed.actionType
             when (parsed.actionType) {
                 "CREATE_PLAN" -> {
                     val goal = parsed.target.ifBlank { utterance }
@@ -350,7 +370,7 @@ class SadoViewModel(
                     }
                     SadoAgentBus.showSubtitle("Sado AI", reply, isUser = false, autoClearMs = 7000L)
                     if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
-                        voiceEngine.speak(reply)
+                        voiceEngine.speakAndAwait(reply)
                     }
                     repository.logCommand(
                         currentUserId,
@@ -386,7 +406,7 @@ class SadoViewModel(
                     }
                     SadoAgentBus.showSubtitle("Sado AI", reply, isUser = false, autoClearMs = 6500L)
                     if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
-                        voiceEngine.speak(reply)
+                        voiceEngine.speakAndAwait(reply)
                     }
                     repository.logCommand(
                         currentUserId,
@@ -432,7 +452,7 @@ class SadoViewModel(
                     }
                     SadoAgentBus.showSubtitle("Sado AI", finalReply, isUser = false, autoClearMs = 6500L)
                     if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
-                        voiceEngine.speak(finalReply)
+                        voiceEngine.speakAndAwait(finalReply)
                     }
                     repository.logCommand(
                         currentUserId,
@@ -457,7 +477,7 @@ class SadoViewModel(
                     }
                     SadoAgentBus.showSubtitle("Sado AI", reply, isUser = false, autoClearMs = 5000L)
                     if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {
-                        voiceEngine.speak(reply)
+                        voiceEngine.speakAndAwait(reply)
                     }
                     repository.logCommand(
                         currentUserId,
@@ -487,14 +507,47 @@ class SadoViewModel(
                 )
             }
         } finally {
-            if (!voiceEngine.isListening.value && !voiceEngine.isSpeaking.value) {
-                SadoAgentBus.setOrbMode(
-                    when {
-                        SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
-                        SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
-                        else -> AgentOrbMode.IDLE
-                    }
+            val stayInForegroundMic = fromVoiceConversation &&
+                keepConversationOpen &&
+                !SadoAgentBus.isVoicePaused.value &&
+                SadoAgentBus.mainAppInForeground.value &&
+                resolvedActionType !in setOf(
+                    "OPEN_APP",
+                    "CALL_CONTACT",
+                    "SEND_MESSAGE",
+                    "UI_AGENT_TASK",
+                    "CREATE_PLAN",
+                    "ANALYZE_SCREEN"
                 )
+            if (stayInForegroundMic) {
+                delay(150L)
+                if (keepConversationOpen && !SadoAgentBus.isVoicePaused.value && SadoAgentBus.mainAppInForeground.value) {
+                    startVoiceCommandListening()
+                } else {
+                    if (fromVoiceConversation) SadoAgentBus.setAppMicBusy(false)
+                    if (!voiceEngine.isListening.value && !voiceEngine.isSpeaking.value) {
+                        SadoAgentBus.setOrbMode(
+                            when {
+                                SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
+                                SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
+                                else -> AgentOrbMode.IDLE
+                            }
+                        )
+                    }
+                }
+            } else {
+                if (fromVoiceConversation) {
+                    SadoAgentBus.setAppMicBusy(false)
+                }
+                if (!voiceEngine.isListening.value && !voiceEngine.isSpeaking.value) {
+                    SadoAgentBus.setOrbMode(
+                        when {
+                            SadoAgentBus.isVoicePaused.value -> AgentOrbMode.PAUSED
+                            SadoWakeService.isRunning.value -> AgentOrbMode.WAKE_STANDBY
+                            else -> AgentOrbMode.IDLE
+                        }
+                    )
+                }
             }
         }
     }
