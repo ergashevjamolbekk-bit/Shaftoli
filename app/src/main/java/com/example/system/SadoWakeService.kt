@@ -221,8 +221,12 @@ class SadoWakeService : Service() {
                 try {
                     val detection = aiService.detectWakeAndCommandInAudio(clip.wavBytes, wakeWord)
                     if (detection.wakeDetected && !isVoicePaused) {
-                        onWakeDetectedFromAudio(detection.transcript, detection.commandText)
-                        delay(800L)
+                        onWakeDetectedFromAudio(
+                            transcript = detection.transcript,
+                            commandText = detection.commandText,
+                            directIntent = detection.directIntent
+                        )
+                        delay(500L)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -234,11 +238,15 @@ class SadoWakeService : Service() {
         }
     }
 
-    private fun onWakeDetectedFromAudio(transcript: String, commandText: String) {
+    private fun onWakeDetectedFromAudio(
+        transcript: String,
+        commandText: String,
+        directIntent: ParsedDeviceIntent? = null
+    ) {
         if (isVoicePaused) return
         val now = System.currentTimeMillis()
         if (now < wakeTriggerCooldownUntil) return
-        wakeTriggerCooldownUntil = now + 2_200L
+        wakeTriggerCooldownUntil = now + 2_000L
         _lastWakeTimestamp.value = now
 
         playActivationChime()
@@ -249,7 +257,7 @@ class SadoWakeService : Service() {
         }
 
         if (commandText.length >= 3) {
-            executeBackgroundVoiceCommand(commandText)
+            executeBackgroundVoiceCommand(commandText, directIntent)
         } else if (SadoAccessibilityService.isConnected.value && SadoAgentBus.floatingOrbEnabled.value) {
             startActiveCommandCapture()
         } else {
@@ -260,6 +268,7 @@ class SadoWakeService : Service() {
     private fun startActiveCommandCapture() {
         if (isStopping || appMicBusy || isVoicePaused) return
         activeCaptureJob?.cancel()
+        SadoAudioCaptureManager.requestPreemptWake()
         wakeLoopJob?.cancel()
         wakeLoopJob = null
 
@@ -273,12 +282,12 @@ class SadoWakeService : Service() {
 
         activeCaptureJob = serviceScope.launch {
             try {
-                // Brief wait for wakeLoop AudioRecord release
-                delay(140L)
+                // Short yield for 20ms AudioRecord preemption
+                delay(35L)
                 val clip = SadoAudioCaptureManager.captureActiveSpeech(
-                    maxDurationMs = 9_000L,
-                    silenceAutoStopMs = 1_100L,
-                    noSpeechTimeoutMs = 5_000L,
+                    maxDurationMs = 8_500L,
+                    silenceAutoStopMs = 500L,
+                    noSpeechTimeoutMs = 4_400L,
                     shouldStop = { isStopping || isVoicePaused || appMicBusy },
                     onRms = { level -> SadoAgentBus.setRmsLevel(level) }
                 )
@@ -317,14 +326,15 @@ class SadoWakeService : Service() {
                 Log.e(TAG, "Active command capture failed", t)
                 SadoAgentBus.showSubtitle("Sado AI", t.localizedMessage ?: "Xatolik", isUser = false, autoClearMs = 3000L)
             } finally {
+                SadoAudioCaptureManager.clearPreemptWake()
                 isCapturingActiveCommand = false
                 SadoAgentBus.setRmsLevel(0f)
                 var waitedMs = 0L
                 while (SadoTtsManager.isSpeaking.value && waitedMs < 14_000L && !isVoicePaused && !isStopping) {
-                    delay(300L)
-                    waitedMs += 300L
+                    delay(250L)
+                    waitedMs += 250L
                 }
-                delay(400L)
+                delay(250L)
                 if (!isStopping && !appMicBusy && !isVoicePaused) {
                     SadoAgentBus.setOrbMode(AgentOrbMode.WAKE_STANDBY)
                     ensureWakeLoopRunning()
@@ -335,14 +345,17 @@ class SadoWakeService : Service() {
         }
     }
 
-    private fun executeBackgroundVoiceCommand(utterance: String) {
+    private fun executeBackgroundVoiceCommand(
+        utterance: String,
+        preParsedIntent: ParsedDeviceIntent? = null
+    ) {
         if (isVoicePaused) return
         SadoAgentBus.setOrbMode(AgentOrbMode.PROCESSING)
         SadoAgentBus.showSubtitle("Siz", utterance, isUser = true, autoClearMs = 6000L)
 
         serviceScope.launch {
             try {
-                val parsed = aiService.parseUzbekVoiceCommand(utterance)
+                val parsed = preParsedIntent ?: aiService.parseUzbekVoiceCommand(utterance)
                 if (!isVoicePaused) {
                     executeBackgroundParsedIntent(utterance, parsed)
                 }
@@ -367,14 +380,18 @@ class SadoWakeService : Service() {
         }
 
         if (parsed.actionType == "AI_CHAT") {
-            val replyBuilder = StringBuilder()
-            aiService.streamUzbekResponse(utterance).collect { partial ->
-                replyBuilder.clear()
-                replyBuilder.append(partial)
-                SadoAgentBus.showSubtitle("Sado AI", partial, isUser = false, autoClearMs = 8000L)
+            val finalReply = if (parsed.uzbekReply.isNotBlank()) {
+                parsed.uzbekReply.trim()
+            } else {
+                val replyBuilder = StringBuilder()
+                aiService.streamUzbekResponse(utterance).collect { partial ->
+                    replyBuilder.clear()
+                    replyBuilder.append(partial)
+                    SadoAgentBus.showSubtitle("Sado AI", partial, isUser = false, autoClearMs = 8000L)
+                }
+                replyBuilder.toString().ifBlank { "Tushundim." }
             }
             if (isVoicePaused) return
-            val finalReply = replyBuilder.toString().ifBlank { parsed.uzbekReply }
             SadoAgentBus.setOrbMode(AgentOrbMode.SPEAKING)
             SadoAgentBus.showSubtitle("Sado AI", finalReply, isUser = false, autoClearMs = 6500L)
             SadoTtsManager.speak(applicationContext, finalReply)

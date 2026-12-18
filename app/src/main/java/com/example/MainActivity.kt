@@ -64,11 +64,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -164,6 +166,7 @@ class MainActivity : ComponentActivity() {
 
         SadoAgentBus.setOrbTemporarilyHidden(false)
         SadoAgentBus.setVoicePaused(false)
+        SadoAgentBus.setMainAppInForeground(true)
 
         handleAssistIntent(intent)
         enableEdgeToEdge()
@@ -174,10 +177,9 @@ class MainActivity : ComponentActivity() {
             val prefs by settingsStore.preferencesFlow.collectAsStateWithLifecycle(
                 initialValue = com.example.core.SadoPreferences(themeMode = ThemeMode.DARK)
             )
-            val closeEventId by SadoAgentBus.closeAppEventId.collectAsStateWithLifecycle()
 
-            LaunchedEffect(closeEventId) {
-                if (closeEventId > 0L) {
+            LaunchedEffect(Unit) {
+                SadoAgentBus.closeAppEvents.collect {
                     finishAndRemoveTask()
                 }
             }
@@ -203,6 +205,8 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         SadoAgentBus.setOrbTemporarilyHidden(false)
+        SadoAgentBus.setVoicePaused(false)
+        SadoAgentBus.setMainAppInForeground(true)
         handleAssistIntent(intent)
     }
 
@@ -323,13 +327,14 @@ private fun SadoMainShell(
     val currentRoute = backStackEntry?.destination?.route ?: "voice"
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val geminiRevealEventId by SadoAgentBus.geminiRevealEventId.collectAsStateWithLifecycle()
+    var geminiRevealTriggerId by remember { mutableLongStateOf(0L) }
     val isListening by viewModel.voiceEngine.isListening.collectAsStateWithLifecycle()
     val isTranscribing by viewModel.voiceEngine.isTranscribing.collectAsStateWithLifecycle()
     val rmsLevel by viewModel.voiceEngine.rmsLevel.collectAsStateWithLifecycle()
     val liveSubtitle by SadoAgentBus.liveSubtitle.collectAsStateWithLifecycle()
     val accConnected by SadoAccessibilityService.isConnected.collectAsStateWithLifecycle()
     val orbTemporarilyHidden by SadoAgentBus.orbTemporarilyHidden.collectAsStateWithLifecycle()
+    val mainAppInForeground by SadoAgentBus.mainAppInForeground.collectAsStateWithLifecycle()
 
     val isDarkSurface = when (prefs.themeMode) {
         ThemeMode.DARK -> true
@@ -341,21 +346,36 @@ private fun SadoMainShell(
 
     DisposableEffect(lifecycleOwner, context) {
         SadoAccessibilityService.refreshSystemStates(context)
+        SadoAgentBus.setMainAppInForeground(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        )
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                SadoAccessibilityService.refreshSystemStates(context)
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    SadoAgentBus.setMainAppInForeground(true)
+                    SadoAgentBus.setOrbTemporarilyHidden(false)
+                    SadoAccessibilityService.refreshSystemStates(context)
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    SadoAgentBus.setMainAppInForeground(false)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            SadoAgentBus.setMainAppInForeground(false)
+        }
     }
 
-    LaunchedEffect(geminiRevealEventId) {
-        if (geminiRevealEventId > 0L) {
-            revealScale.snapTo(0.96f)
+    LaunchedEffect(Unit) {
+        SadoAgentBus.geminiRevealEvents.collect { triggerTs ->
+            geminiRevealTriggerId = triggerTs
+            revealScale.snapTo(0.97f)
             revealScale.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
             )
         }
     }
@@ -434,36 +454,41 @@ private fun SadoMainShell(
     ) {
         val useRail = maxWidth >= 600.dp
 
-        // Subtle cosmic ambient aura mesh behind entire Scaffold
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawRect(color = if (isDarkSurface) Color(0xFF050814) else Color(0xFFF1F6FC))
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF06B6D4).copy(alpha = if (isDarkSurface) 0.14f else 0.08f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.18f, h * 0.12f),
-                    radius = w * 0.72f
-                ),
-                radius = w * 0.72f,
-                center = Offset(w * 0.18f, h * 0.12f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF6366F1).copy(alpha = if (isDarkSurface) 0.14f else 0.07f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.88f, h * 0.28f),
-                    radius = w * 0.65f
-                ),
-                radius = w * 0.65f,
-                center = Offset(w * 0.88f, h * 0.28f)
-            )
-        }
+        // Subtle cosmic ambient aura mesh behind entire Scaffold (cached gradients)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val bgColor = if (isDarkSurface) Color(0xFF050814) else Color(0xFFF1F6FC)
+                    val cyanCenter = Offset(w * 0.18f, h * 0.12f)
+                    val cyanRadius = (w * 0.72f).coerceAtLeast(1f)
+                    val cyanBrush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF06B6D4).copy(alpha = if (isDarkSurface) 0.14f else 0.08f),
+                            Color.Transparent
+                        ),
+                        center = cyanCenter,
+                        radius = cyanRadius
+                    )
+                    val indigoCenter = Offset(w * 0.88f, h * 0.28f)
+                    val indigoRadius = (w * 0.65f).coerceAtLeast(1f)
+                    val indigoBrush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF6366F1).copy(alpha = if (isDarkSurface) 0.14f else 0.07f),
+                            Color.Transparent
+                        ),
+                        center = indigoCenter,
+                        radius = indigoRadius
+                    )
+                    onDrawBehind {
+                        drawRect(color = bgColor)
+                        drawCircle(brush = cyanBrush, radius = cyanRadius, center = cyanCenter)
+                        drawCircle(brush = indigoBrush, radius = indigoRadius, center = indigoCenter)
+                    }
+                }
+        )
 
         Scaffold(
             containerColor = Color.Transparent,
@@ -649,10 +674,10 @@ private fun SadoMainShell(
                     }
                 }
 
-                // In-app fallback live subtitle HUD when system Accessibility overlay is off
+                // In-app live subtitle HUD when MainActivity is visible OR system Accessibility overlay is off
                 val showInAppSubtitle = prefs.liveSubtitlesEnabled &&
                     liveSubtitle != null &&
-                    !(accConnected && prefs.floatingOrbEnabled && !orbTemporarilyHidden)
+                    (mainAppInForeground || !(accConnected && prefs.floatingOrbEnabled && !orbTemporarilyHidden))
 
                 AnimatedVisibility(
                     visible = showInAppSubtitle,
@@ -697,7 +722,7 @@ private fun SadoMainShell(
         }
 
         GeminiOpeningAuraOverlay(
-            triggerId = geminiRevealEventId,
+            triggerId = geminiRevealTriggerId,
             isListening = isListening || isTranscribing,
             rmsLevel = if (isTranscribing) 0.42f else rmsLevel
         )

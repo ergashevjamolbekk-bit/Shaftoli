@@ -84,6 +84,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -891,108 +892,135 @@ private fun ResonanceOrb(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
+            .drawWithCache {
+                val minDim = size.minDimension
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val outerRadius = (minDim * 0.5f).coerceAtLeast(1f)
+
+                val pausedAuraBrush = Brush.radialGradient(
+                    colors = listOf(
+                        pausedAmber.copy(alpha = 0.28f),
+                        Color(0xFF334155).copy(alpha = 0.14f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = outerRadius
+                )
+                val hotAuraBrush = Brush.radialGradient(
+                    colors = listOf(
+                        geminiCyan.copy(alpha = 0.46f),
+                        geminiIndigo.copy(alpha = 0.24f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = outerRadius
+                )
+                val idleAuraBrush = Brush.radialGradient(
+                    colors = listOf(
+                        geminiCyan.copy(alpha = 0.24f),
+                        geminiIndigo.copy(alpha = 0.09f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = outerRadius
+                )
+                val sweepBrush = Brush.sweepGradient(
+                    colors = listOf(
+                        geminiEmerald,
+                        geminiCyan,
+                        geminiIndigo,
+                        geminiViolet,
+                        geminiEmerald
+                    ),
+                    center = center
+                )
+                val pausedCoreBrush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF334155), Color(0xFF1E293B))
+                )
+                val activeCoreBrush = Brush.linearGradient(
+                    colors = listOf(primaryColor, secondaryColor, geminiIndigo)
+                )
+
+                val spokeCount = 12
+                val ringStrokePx = 3.5.dp.toPx()
+                val pausedStrokePx = 3.dp.toPx()
+                val waveRingStrokePx = 2.dp.toPx()
+                val spokeStrokePx = 2.8.dp.toPx()
+
+                onDrawBehind {
+                    if (minDim <= 0f) return@onDrawBehind
+                    val baseRadius = minDim * 0.28f * activeFactor
+
+                    drawCircle(
+                        brush = when {
+                            isPaused -> pausedAuraBrush
+                            isListening || isSpeaking -> hotAuraBrush
+                            else -> idleAuraBrush
+                        },
+                        radius = outerRadius,
+                        center = center
+                    )
+
+                    if (!isPaused) {
+                        val innerSpokeRadius = baseRadius * 1.12f
+                        for (i in 0 until spokeCount) {
+                            val angleRad = ((i * (360f / spokeCount)) + sweepRotation * 0.35f) * (PI / 180.0)
+                            val harmonic = sin((i * 1.4f + sweepRotation * 0.06f).toDouble()).toFloat() * 0.5f + 0.5f
+                            val voiceBoost = if (isListening || isSpeaking || isProcessing) {
+                                8.dp.toPx() + rmsLevel * 22.dp.toPx() * (0.6f + 0.4f * harmonic)
+                            } else {
+                                4.dp.toPx() + 4.dp.toPx() * harmonic
+                            }
+                            val outerSpokeRadius = innerSpokeRadius + voiceBoost
+                            val cosA = cos(angleRad).toFloat()
+                            val sinA = sin(angleRad).toFloat()
+                            drawLine(
+                                color = if (i % 2 == 0) geminiCyan.copy(alpha = 0.8f) else geminiViolet.copy(alpha = 0.72f),
+                                start = Offset(center.x + cosA * innerSpokeRadius, center.y + sinA * innerSpokeRadius),
+                                end = Offset(center.x + cosA * outerSpokeRadius, center.y + sinA * outerSpokeRadius),
+                                strokeWidth = spokeStrokePx,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+
+                    if (isListening || isSpeaking || isProcessing) {
+                        drawCircle(
+                            color = geminiCyan.copy(alpha = 0.28f + rmsLevel * 0.45f),
+                            radius = baseRadius * (1.35f + rmsLevel * 0.3f),
+                            center = center,
+                            style = Stroke(width = waveRingStrokePx)
+                        )
+                    }
+
+                    if (isPaused) {
+                        drawCircle(
+                            color = pausedAmber.copy(alpha = 0.78f),
+                            radius = baseRadius * 1.12f,
+                            center = center,
+                            style = Stroke(width = pausedStrokePx)
+                        )
+                    } else {
+                        rotate(degrees = sweepRotation, pivot = center) {
+                            drawCircle(
+                                brush = sweepBrush,
+                                radius = baseRadius * 1.12f,
+                                center = center,
+                                style = Stroke(width = ringStrokePx)
+                            )
+                        }
+                    }
+
+                    drawCircle(
+                        brush = if (isPaused) pausedCoreBrush else activeCoreBrush,
+                        radius = baseRadius,
+                        center = center
+                    )
+                }
+            }
             .testTag("voice_orb_button"),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            if (size.minDimension <= 0f) return@Canvas
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val baseRadius = size.minDimension * 0.28f * activeFactor
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = if (isPaused) {
-                        listOf(
-                            pausedAmber.copy(alpha = 0.28f),
-                            Color(0xFF334155).copy(alpha = 0.14f),
-                            Color.Transparent
-                        )
-                    } else {
-                        listOf(
-                            geminiCyan.copy(alpha = if (isListening || isSpeaking) 0.46f else 0.24f),
-                            geminiIndigo.copy(alpha = if (isListening || isSpeaking) 0.24f else 0.09f),
-                            Color.Transparent
-                        )
-                    },
-                    center = center,
-                    radius = size.minDimension * 0.5f
-                ),
-                radius = size.minDimension * 0.5f,
-                center = center
-            )
-
-            if (!isPaused) {
-                val spokeCount = 16
-                val innerSpokeRadius = baseRadius * 1.12f
-                for (i in 0 until spokeCount) {
-                    val angleRad = ((i * (360f / spokeCount)) + sweepRotation * 0.35f) * (PI / 180.0)
-                    val harmonic = sin((i * 1.4f + sweepRotation * 0.06f).toDouble()).toFloat() * 0.5f + 0.5f
-                    val voiceBoost = if (isListening || isSpeaking || isProcessing) {
-                        (8.dp.toPx() + rmsLevel * 22.dp.toPx() * (0.6f + 0.4f * harmonic))
-                    } else {
-                        4.dp.toPx() + 4.dp.toPx() * harmonic
-                    }
-                    val outerSpokeRadius = innerSpokeRadius + voiceBoost
-                    val cosA = cos(angleRad).toFloat()
-                    val sinA = sin(angleRad).toFloat()
-                    drawLine(
-                        color = if (i % 2 == 0) geminiCyan.copy(alpha = 0.8f) else geminiViolet.copy(alpha = 0.72f),
-                        start = Offset(center.x + cosA * innerSpokeRadius, center.y + sinA * innerSpokeRadius),
-                        end = Offset(center.x + cosA * outerSpokeRadius, center.y + sinA * outerSpokeRadius),
-                        strokeWidth = 2.8.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
-            }
-
-            if (isListening || isSpeaking || isProcessing) {
-                drawCircle(
-                    color = geminiCyan.copy(alpha = 0.28f + rmsLevel * 0.45f),
-                    radius = baseRadius * (1.35f + rmsLevel * 0.3f),
-                    center = center,
-                    style = Stroke(width = 2.dp.toPx())
-                )
-            }
-
-            if (isPaused) {
-                drawCircle(
-                    color = pausedAmber.copy(alpha = 0.78f),
-                    radius = baseRadius * 1.12f,
-                    center = center,
-                    style = Stroke(width = 3.dp.toPx())
-                )
-            } else {
-                rotate(degrees = sweepRotation, pivot = center) {
-                    drawCircle(
-                        brush = Brush.sweepGradient(
-                            colors = listOf(
-                                geminiEmerald,
-                                geminiCyan,
-                                geminiIndigo,
-                                geminiViolet,
-                                geminiEmerald
-                            ),
-                            center = center
-                        ),
-                        radius = baseRadius * 1.12f,
-                        center = center,
-                        style = Stroke(width = 3.5.dp.toPx())
-                    )
-                }
-            }
-
-            drawCircle(
-                brush = Brush.linearGradient(
-                    colors = if (isPaused) {
-                        listOf(Color(0xFF334155), Color(0xFF1E293B))
-                    } else {
-                        listOf(primaryColor, secondaryColor, geminiIndigo)
-                    }
-                ),
-                radius = baseRadius,
-                center = center
-            )
-        }
 
         Icon(
             imageVector = when {

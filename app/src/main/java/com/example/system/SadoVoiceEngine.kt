@@ -78,6 +78,7 @@ class SadoVoiceEngine(
 
         captureJob?.cancel()
         stopRequested = false
+        SadoAudioCaptureManager.requestPreemptWake()
         SadoAgentBus.setVoicePaused(false)
         stopSpeaking()
         _speechError.value = null
@@ -90,9 +91,9 @@ class SadoVoiceEngine(
         captureJob = engineScope.launch {
             try {
                 val clip = SadoAudioCaptureManager.captureActiveSpeech(
-                    maxDurationMs = 9_500L,
-                    silenceAutoStopMs = 1_100L,
-                    noSpeechTimeoutMs = 5_200L,
+                    maxDurationMs = 8_500L,
+                    silenceAutoStopMs = 500L,
+                    noSpeechTimeoutMs = 4_400L,
                     shouldStop = { stopRequested || SadoAgentBus.isVoicePaused.value },
                     onRms = { level ->
                         _rmsLevel.value = level
@@ -129,9 +130,9 @@ class SadoVoiceEngine(
                     return@launch
                 }
 
-                // Step 2: Gemini multimodal Uzbek audio transcription + command classification
+                // Step 2: Gemini multimodal Uzbek audio transcription + command classification + immediate reply
                 _isTranscribing.value = true
-                _partialTranscript.value = "O'zbekcha nutq tahlil qilinmoqda..."
+                _partialTranscript.value = "Tahlil qilinmoqda..."
                 SadoAgentBus.setOrbMode(AgentOrbMode.PROCESSING)
 
                 val result = aiService.transcribeAndParseVoiceAudio(clip.wavBytes)
@@ -158,6 +159,7 @@ class SadoVoiceEngine(
                 _partialTranscript.value = ""
                 _speechError.value = t.localizedMessage ?: "Ovozni tahlil qilishda xatolik."
             } finally {
+                SadoAudioCaptureManager.clearPreemptWake()
                 _isListening.value = false
                 _isTranscribing.value = false
                 _rmsLevel.value = 0f

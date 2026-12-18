@@ -161,11 +161,9 @@ class SadoViewModel(
             }
         }
         viewModelScope.launch {
-            SadoAgentBus.stopActiveVoiceEventId.collect { eventId ->
-                if (eventId > 0L) {
-                    voiceEngine.stopListening()
-                    voiceEngine.stopSpeaking()
-                }
+            SadoAgentBus.stopActiveVoiceEvents.collect {
+                voiceEngine.stopListening()
+                voiceEngine.stopSpeaking()
             }
         }
     }
@@ -330,23 +328,37 @@ class SadoViewModel(
                 }
 
                 "AI_CHAT" -> {
-                    val replyBuilder = StringBuilder()
-                    aiService.streamUzbekResponse(utterance).collect { partial ->
-                        replyBuilder.clear()
-                        replyBuilder.append(partial)
+                    val fastAudioReply = if (preParsedIntent != null) parsed.uzbekReply.trim() else ""
+                    val finalReply = if (fastAudioReply.isNotBlank()) {
                         _voiceState.update {
                             it.copy(
                                 isProcessing = false,
-                                aiReplyText = partial,
+                                aiReplyText = fastAudioReply,
                                 actionStatusBadge = "Sado AI Javob",
                                 actionExecuted = true
                             )
                         }
-                        SadoAgentBus.showSubtitle("Sado AI", partial, isUser = false, autoClearMs = 7500L)
-                    }
-                    val finalReply = replyBuilder.toString().ifBlank { parsed.uzbekReply }
-                    _voiceState.update {
-                        it.copy(isProcessing = false, aiReplyText = finalReply)
+                        fastAudioReply
+                    } else {
+                        val replyBuilder = StringBuilder()
+                        aiService.streamUzbekResponse(utterance).collect { partial ->
+                            replyBuilder.clear()
+                            replyBuilder.append(partial)
+                            _voiceState.update {
+                                it.copy(
+                                    isProcessing = false,
+                                    aiReplyText = partial,
+                                    actionStatusBadge = "Sado AI Javob",
+                                    actionExecuted = true
+                                )
+                            }
+                            SadoAgentBus.showSubtitle("Sado AI", partial, isUser = false, autoClearMs = 7500L)
+                        }
+                        val resolved = replyBuilder.toString().ifBlank { parsed.uzbekReply }
+                        _voiceState.update {
+                            it.copy(isProcessing = false, aiReplyText = resolved)
+                        }
+                        resolved
                     }
                     SadoAgentBus.showSubtitle("Sado AI", finalReply, isUser = false, autoClearMs = 6500L)
                     if (preferences.value.ttsEnabled && !SadoAgentBus.isVoicePaused.value) {

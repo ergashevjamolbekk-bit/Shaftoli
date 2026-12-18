@@ -5,8 +5,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
@@ -48,26 +51,30 @@ object SadoAgentBus {
     private val _orbTemporarilyHidden = MutableStateFlow(false)
     val orbTemporarilyHidden: StateFlow<Boolean> = _orbTemporarilyHidden.asStateFlow()
 
+    private val _mainAppInForeground = MutableStateFlow(false)
+    val mainAppInForeground: StateFlow<Boolean> = _mainAppInForeground.asStateFlow()
+
     private val _isVoicePaused = MutableStateFlow(false)
     val isVoicePaused: StateFlow<Boolean> = _isVoicePaused.asStateFlow()
 
     private val _appMicBusy = MutableStateFlow(false)
     val appMicBusy: StateFlow<Boolean> = _appMicBusy.asStateFlow()
 
-    private val _geminiRevealEventId = MutableStateFlow(0L)
-    val geminiRevealEventId: StateFlow<Long> = _geminiRevealEventId.asStateFlow()
+    // One-shot SharedFlows (replay = 0) so stale close/lens/reveal triggers never replay on Activity recreate
+    private val _geminiRevealEvents = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+    val geminiRevealEvents: SharedFlow<Long> = _geminiRevealEvents.asSharedFlow()
 
-    private val _stopActiveVoiceEventId = MutableStateFlow(0L)
-    val stopActiveVoiceEventId: StateFlow<Long> = _stopActiveVoiceEventId.asStateFlow()
+    private val _stopActiveVoiceEvents = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+    val stopActiveVoiceEvents: SharedFlow<Long> = _stopActiveVoiceEvents.asSharedFlow()
 
-    private val _closeAppEventId = MutableStateFlow(0L)
-    val closeAppEventId: StateFlow<Long> = _closeAppEventId.asStateFlow()
+    private val _closeAppEvents = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+    val closeAppEvents: SharedFlow<Long> = _closeAppEvents.asSharedFlow()
 
-    private val _openVoiceStudioEventId = MutableStateFlow(0L)
-    val openVoiceStudioEventId: StateFlow<Long> = _openVoiceStudioEventId.asStateFlow()
+    private val _openVoiceStudioEvents = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+    val openVoiceStudioEvents: SharedFlow<Long> = _openVoiceStudioEvents.asSharedFlow()
 
-    private val _screenLensTranslateEventId = MutableStateFlow(0L)
-    val screenLensTranslateEventId: StateFlow<Long> = _screenLensTranslateEventId.asStateFlow()
+    private val _screenLensTranslateEvents = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+    val screenLensTranslateEvents: SharedFlow<Long> = _screenLensTranslateEvents.asSharedFlow()
 
     private val _wakeCommandRequest = MutableStateFlow<Pair<Long, Boolean>?>(null)
     val wakeCommandRequest: StateFlow<Pair<Long, Boolean>?> = _wakeCommandRequest.asStateFlow()
@@ -139,12 +146,16 @@ object SadoAgentBus {
         _orbTemporarilyHidden.value = hidden
     }
 
+    fun setMainAppInForeground(inForeground: Boolean) {
+        _mainAppInForeground.value = inForeground
+    }
+
     fun setVoicePaused(paused: Boolean) {
         _isVoicePaused.value = paused
         if (paused) {
             _rmsLevel.value = 0f
             _orbMode.value = AgentOrbMode.PAUSED
-            _stopActiveVoiceEventId.value = System.currentTimeMillis()
+            _stopActiveVoiceEvents.tryEmit(System.currentTimeMillis())
             SadoTtsManager.stop()
         } else {
             _orbMode.value = if (SadoWakeService.isRunning.value) {
@@ -192,23 +203,23 @@ object SadoAgentBus {
     }
 
     fun triggerGeminiReveal() {
-        _geminiRevealEventId.value = System.currentTimeMillis()
+        _geminiRevealEvents.tryEmit(System.currentTimeMillis())
     }
 
     fun requestStopActiveVoice() {
-        _stopActiveVoiceEventId.value = System.currentTimeMillis()
+        _stopActiveVoiceEvents.tryEmit(System.currentTimeMillis())
     }
 
     fun requestOpenVoiceStudio() {
-        _openVoiceStudioEventId.value = System.currentTimeMillis()
+        _openVoiceStudioEvents.tryEmit(System.currentTimeMillis())
     }
 
     fun requestScreenLensTranslation() {
-        _screenLensTranslateEventId.value = System.currentTimeMillis()
+        _screenLensTranslateEvents.tryEmit(System.currentTimeMillis())
     }
 
     fun requestCloseApp() {
-        _closeAppEventId.value = System.currentTimeMillis()
+        _closeAppEvents.tryEmit(System.currentTimeMillis())
     }
 
     fun requestServiceActiveListen(fromOverlayTap: Boolean) {

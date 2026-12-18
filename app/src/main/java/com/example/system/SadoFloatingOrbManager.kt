@@ -74,7 +74,6 @@ class SadoFloatingOrbManager(private val context: Context) {
     private var orbitMenuContainer: FrameLayout? = null
     private var voiceStudioContainer: FrameLayout? = null
     private val screenLensOverlay by lazy { SadoScreenLensOverlay(context, scope) }
-    private var lastHandledLensEventId = SadoAgentBus.screenLensTranslateEventId.value
 
     private var observerJob: Job? = null
     private var currentPrefs = com.example.core.SadoPreferences()
@@ -102,9 +101,14 @@ class SadoFloatingOrbManager(private val context: Context) {
             launch {
                 combine(
                     SadoAgentBus.floatingOrbEnabled,
-                    SadoAgentBus.orbTemporarilyHidden
-                ) { enabled, hidden -> enabled && !hidden }.collectLatest { visible ->
-                    if (visible) ensureOrbAttached() else detachViewsOnly()
+                    SadoAgentBus.orbTemporarilyHidden,
+                    SadoAgentBus.mainAppInForeground
+                ) { enabled, hidden, inMainApp -> enabled && !hidden && !inMainApp }.collectLatest { visible ->
+                    if (visible) {
+                        ensureOrbAttached()
+                    } else {
+                        detachViewsOnly(dismissLens = !SadoAgentBus.floatingOrbEnabled.value)
+                    }
                 }
             }
             launch {
@@ -118,11 +122,8 @@ class SadoFloatingOrbManager(private val context: Context) {
                 }
             }
             launch {
-                SadoAgentBus.screenLensTranslateEventId.collectLatest { eventId ->
-                    if (eventId > 0L && eventId != lastHandledLensEventId) {
-                        lastHandledLensEventId = eventId
-                        launchScreenLensOverlay()
-                    }
+                SadoAgentBus.screenLensTranslateEvents.collectLatest {
+                    launchScreenLensOverlay()
                 }
             }
             launch {
@@ -151,7 +152,7 @@ class SadoFloatingOrbManager(private val context: Context) {
         mainHandler.removeCallbacksAndMessages(null)
         observerJob?.cancel()
         observerJob = null
-        detachViewsOnly()
+        detachViewsOnly(dismissLens = true)
         scope.cancel()
     }
 
@@ -905,8 +906,10 @@ class SadoFloatingOrbManager(private val context: Context) {
         subtitleParams = null
     }
 
-    private fun detachViewsOnly() {
-        screenLensOverlay.dismiss()
+    private fun detachViewsOnly(dismissLens: Boolean = false) {
+        if (dismissLens) {
+            screenLensOverlay.dismiss()
+        }
         dismissOrbitMenu()
         dismissVoiceStudio()
         removeSubtitleView()

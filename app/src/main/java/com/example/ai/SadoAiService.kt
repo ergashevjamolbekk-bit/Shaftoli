@@ -83,7 +83,8 @@ data class AudioCommandResult(
 data class WakeAudioDetection(
     val wakeDetected: Boolean,
     val transcript: String,
-    val commandText: String
+    val commandText: String,
+    val directIntent: ParsedDeviceIntent? = null
 )
 
 class SadoAiService {
@@ -179,9 +180,46 @@ class SadoAiService {
         properties = mapOf(
             "wakeDetected" to Schema.boolean(description = "True if the speaker clearly said the wake word (or phonetic close match like 'Sado', 'Sado AI', 'Salom Sado')"),
             "transcript" to Schema.string(description = "Verbatim transcription of the short audio clip"),
-            "commandText" to Schema.string(description = "Remaining command spoken after the wake word, or empty string if only wake word was spoken")
+            "commandText" to Schema.string(description = "Remaining command spoken after the wake word, or empty string if only wake word was spoken"),
+            "actionType" to Schema.enumeration(
+                values = listOf(
+                    "OPEN_APP",
+                    "CALL_CONTACT",
+                    "SEND_MESSAGE",
+                    "REELS_NEXT",
+                    "REELS_PREVIOUS",
+                    "SCROLL_DOWN",
+                    "SCROLL_UP",
+                    "NAV_BACK",
+                    "NAV_HOME",
+                    "NAV_RECENTS",
+                    "OPEN_NOTIFICATIONS",
+                    "LOCK_SCREEN",
+                    "VOLUME_UP",
+                    "VOLUME_DOWN",
+                    "VOLUME_MUTE",
+                    "VOLUME_UNMUTE",
+                    "VOLUME_SET",
+                    "FLASHLIGHT_ON",
+                    "FLASHLIGHT_OFF",
+                    "AIRPLANE_MODE",
+                    "WIFI_SETTINGS",
+                    "BLUETOOTH_SETTINGS",
+                    "DISPLAY_BRIGHTNESS",
+                    "DND_ON",
+                    "DND_OFF",
+                    "CREATE_PLAN",
+                    "ANALYZE_SCREEN",
+                    "AI_CHAT"
+                ),
+                description = "If commandText is present, exact action matching the command"
+            ),
+            "target" to Schema.string(description = "App name, contact, or plan topic if applicable"),
+            "messageBody" to Schema.string(description = "Message body if applicable"),
+            "numericValue" to Schema.integer(description = "Volume percentage 0..100 or -1"),
+            "uzbekReply" to Schema.string(description = "Short natural Uzbek reply (1-2 crisp sentences) confirming action or answering the spoken question")
         ),
-        optionalProperties = listOf("commandText")
+        optionalProperties = listOf("commandText", "actionType", "target", "messageBody", "numericValue", "uzbekReply")
     )
 
     private val blockTranslationSchema = Schema.obj(
@@ -396,9 +434,9 @@ class SadoAiService {
 
     private val generalPrimary by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-4-hydrogen",
+            modelName = "gemini-3.5-flash-lite",
             generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
             },
             systemInstruction = generalSystemPrompt
         )
@@ -406,9 +444,9 @@ class SadoAiService {
 
     private val generalFallback by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
+            modelName = "gemini-4-hydrogen",
             generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
             },
             systemInstruction = generalSystemPrompt
         )
@@ -481,8 +519,8 @@ class SadoAiService {
             inlineData(wavBytes, "audio/wav")
             text(
                 "Ushbu audioda foydalanuvchi o'zbek tilida (yoki rus/ingliz aralash) gapirdi. " +
-                    "1) Aytilgan gapni aniq lotin yozuvida transcript maydoniga yozing (agar hech qanday tushunarli nutq bo'lmasa bo'sh qoldiring). " +
-                    "2) Buyruq turini (actionType) va qisqa tabiiy o'zbekcha javobni (uzbekReply) qaytaring."
+                    "1) Aytilgan gapni aniq lotin yozuvida transcript maydoniga yozing (nutq bo'lmasa bo'sh qoldiring). " +
+                    "2) Buyruq turini (actionType) aniqlang. Agar AI_CHAT bo'lsa, uzbekReply maydonida darhol to'liq, foydali va ravon 1-2 gaplik o'zbekcha javob yozing (boshqa so'rovga hojat qolmasin)."
             )
         }
 
@@ -517,7 +555,8 @@ class SadoAiService {
             inlineData(wavBytes, "audio/wav")
             text(
                 "Check if the speaker in this audio said the wake word '$wakeWord' (or 'Sado', 'Sado AI', 'Salom Sado'). " +
-                    "Transcribe what was spoken in Uzbek/Latin and extract any command spoken after the wake word."
+                    "Transcribe what was spoken in Uzbek/Latin. If there is a command or question after the wake word, put it in commandText, " +
+                    "set actionType/target/messageBody/numericValue, and provide a crisp natural 1-2 sentence Uzbek answer or confirmation in uzbekReply."
             )
         }
         val jsonString = runWithFallback(wakeAudioPrimary, wakeAudioFallback) { model ->
@@ -532,14 +571,35 @@ class SadoAiService {
         }
         val json = JSONObject(jsonString)
         val transcript = json.optString("transcript", "").trim()
+        val commandText = json.optString("commandText", "").trim()
         val normalized = transcript.lowercase()
             .replace("o‘", "o'")
             .replace("oʻ", "o'")
         val heuristicWake = normalized.contains(wakeWord.lowercase()) || normalized.contains("sado")
+        val directIntent = if (commandText.length >= 3) {
+            tryParseFastLocalUzbekCommand(commandText) ?: run {
+                val action = json.optString("actionType", "").trim()
+                val reply = json.optString("uzbekReply", "").trim()
+                if (action.isNotBlank()) {
+                    ParsedDeviceIntent(
+                        actionType = action,
+                        target = json.optString("target", ""),
+                        messageBody = json.optString("messageBody", ""),
+                        numericValue = json.optInt("numericValue", -1),
+                        uzbekReply = reply.ifBlank { "Buyruq bajarildi." }
+                    )
+                } else {
+                    null
+                }
+            }
+        } else {
+            null
+        }
         return WakeAudioDetection(
             wakeDetected = json.optBoolean("wakeDetected", false) || heuristicWake,
             transcript = transcript,
-            commandText = json.optString("commandText", "").trim()
+            commandText = commandText,
+            directIntent = directIntent
         )
     }
 

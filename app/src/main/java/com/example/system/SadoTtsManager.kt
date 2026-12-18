@@ -357,7 +357,7 @@ object SadoTtsManager {
             GEMINI_TTS_SAMPLE_RATE,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(8192)
+        ).coerceAtLeast(4096)
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -373,7 +373,7 @@ object SadoTtsManager {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(minBuf * 2)
+            .setBufferSizeInBytes(minBuf)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
@@ -386,7 +386,7 @@ object SadoTtsManager {
         var startedPlaying = false
 
         try {
-            withTimeout(28_000L) {
+            withTimeout(18_000L) {
                 model.generateContentStream(prompt).collect { chunk ->
                     if (!isActive || (!force && SadoAgentBus.isVoicePaused.value)) {
                         throw CancellationException("Speech cancelled or paused")
